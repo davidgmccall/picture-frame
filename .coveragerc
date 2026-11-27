@@ -1,0 +1,21 @@
+[run]
+branch = True
+source = .
+omit =
+    */tests/*
+    */benchmarks/*
+    */site-packages/*
+    */dist-packages/*
+    */.venv/*
+    */venv/*
+
+[report]
+include =
+    */picture-frame.py
+    */picturesDB5.py
+    */pictureframe/*.py
+    */envconfigparser/*.py
+    */tkdialogs/*.py
+    */openweather/*.py
+    */unbuflogger/*.py
+show_missing = True

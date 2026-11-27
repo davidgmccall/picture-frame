@@ -1,0 +1,6 @@
+-r requirements.txt
+# Optional MMS integration uses both providers and the image uploader.
+twilio
+imgbbpy
+# Legacy SDK preserves the clicksend_client import; requires Git.
+clicksend-client @ git+https://github.com/ClickSend/clicksend-python.git@7bf31a0612bf2c3e7c890ea7fde608e01e660c76

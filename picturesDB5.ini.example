@@ -1,0 +1,20 @@
+; Copy to picturesDB5.ini. Keep the real configuration private.
+; DEFAULT applies to all hosts; add a [hostname] section for overrides.
+[DEFAULT]
+ALSO_STDOUT = False
+DB_LOG_FILE = ${HOME}/.local/share/picture-frame/database.log
+DB_LOAD_OLD_JSON = False
+DEBUG = False
+EXCLUDE_FILE = ${HOME}/.local/share/picture-frame/exclude.txt
+FRAME_DB = ${HOME}/.local/share/picture-frame/frame.db
+FRAME_FILE = ${HOME}/.local/share/picture-frame/legacy.json
+IMPORT_DIR = None
+LOCAL_DIR = ${HOME}/Pictures/picture-frame/
+STARTEND = False
+SCAN_EXTS = [ ".png", ".PNG", ".jpg", ".JPG", ".jpeg", ".JPEG" ]
+TRACE = False
+; Ordered [regex, replacement, ignore_case] rules; keep personal rules private.
+PERSON_NAME_RULES = [[r"\s+&\s+", "&", False]]
+
+; [my-frame]
+; DEBUG = True

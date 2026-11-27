@@ -1,1 +1,157 @@
-# picture-frame
+# Picture Frame
+
+A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
+
+## Features
+
+- Automatic photo selection, animated transitions, and collage display.
+- Photo history navigation, rotation, review, and visibility controls.
+- People and group filtering, anniversary selection, and XMP metadata scanning.
+- Time-based brightness and optional ambient light and temperature sensors.
+- Optional OpenWeather display, Pushover notifications, and picture messaging.
+- Browser-based slideshow controls, image preview, and application restart.
+- Database snapshots, integrity validation, and runtime health diagnostics.
+
+## Requirements
+
+- Linux with a graphical desktop and Python 3 with Tkinter.
+- Pillow, pytz, requests and psutil for the core application.
+- Python XMP Toolkit and the system Exempi library for photo scanning.
+- Node.js 22 recommended (18.2 or newer for the server) and npm for browser controls.
+- Optional hardware modules and service credentials for additional features.
+
+## Installation
+
+From a checkout of this repository, on Debian or Ubuntu:
+
+```bash
+sudo apt install python3 python3-venv python3-tk libexempi8 git
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-scan.txt
+```
+
+For a display-only installation, use `python -m pip install -r requirements.txt` instead; Exempi is only needed for metadata scanning. For optional MMS messaging, run `python -m pip install -r requirements-messaging.txt`. This includes a legacy ClickSend SDK fetched from Git. The optional Pushover and hardware modules are not bundled as required dependencies. For coverage and benchmarks, additionally install `python -m pip install -r requirements-dev.txt`. Python dependencies are not fully version-locked; use a tested environment for deployment.
+
+For the web interface, install Node.js and npm, then run:
+
+```bash
+(cd webserver && npm ci)
+```
+
+## Configuration
+
+Copy the example files without overwriting any existing configuration:
+
+```bash
+cp -n picture-frame.ini.example picture-frame.ini
+cp -n picturesDB5.ini.example picturesDB5.ini
+mkdir -p "$HOME/Pictures/picture-frame" \
+  "$HOME/.local/share/picture-frame/icons" \
+  "$HOME/.local/share/picture-frame/mms"
+```
+
+Both INI files use `[DEFAULT]` settings with optional hostname-specific overrides (use the output of `hostname`). Environment variables such as `${HOME}` are expanded. Keep the two files' `LOCAL_DIR` and `FRAME_DB` values consistent. Use absolute paths; directory settings are normalized with a trailing slash.
+
+| Setting | Purpose |
+| --- | --- |
+| `LOCAL_DIR` | Photo library root |
+| `FRAME_DB` | SQLite catalog path |
+| `ICON_DIR` | Directory for weather icons and optional solar icon overrides |
+| `IMPORT_DIR` | Optional database exchange directory; `None` disables it |
+| `WEB_DIR` | Absolute path to the repository's `webserver/` directory; empty disables it |
+| `VIEW_DURATION` | Photo display duration in seconds |
+| `ANIMATION_DURATION` | Animation timing in milliseconds |
+| `SHOW_TIME` | Clock and weather panel |
+| `WEATHER_API_KEY` | OpenWeather API credential |
+| `SCAN_EXTS` | List of file extensions scanned by the catalog tool |
+
+**Bundled solar icons:** `assets/sunrise-6.gif` and `assets/sunset-6.gif` are included. A file with the same name in `ICON_DIR` takes precedence. Keep `ICON_DIR` writable for downloaded weather icons.
+
+The examples disable the weather panel and web interface initially. The scanner example disables legacy JSON import. The default paths use a shared catalog under `$HOME/.local/share/picture-frame/`. To enable weather, set `SHOW_TIME = True`, configure coordinates and units, and set `WEATHER_API_KEY = ${OPENWEATHER_API_KEY}` after exporting a valid key. Repeated weather failures can trigger a reboot attempt; do not enable this feature with invalid credentials. Messaging recipients are optional: set `TEXT_RECIPIENTS = {"Example": "+15550100001"}` and `TEXT_DEFAULT_RECIPIENT = Example` in your private INI. Leave the mapping empty (`{}`) to disable recipient selection. Keep phone numbers quoted in JSON.
+
+A hostname-specific section is not required when `[DEFAULT]` contains all required settings. Missing or invalid required options are reported by name at startup, without printing their values. `NEW_IMAGE_STEPS` must be a positive integer; `ANIMATION_DURATION` must be a nonnegative integer; `VIEW_DURATION` and `WAIT_SECS` must be finite nonnegative numbers. Zero animation duration is supported.
+
+Scanner name normalization is optional. In private `picturesDB5.ini`, set `PERSON_NAME_RULES` to an ordered Python-style list of `[regex, replacement, ignore_case]` triples (for example `[[r" Smith$", "", True]]`). Rules run in order; `[]` disables all normalization. Without the option, only whitespace around ampersands is removed. Keep personal rules out of public configuration. Invalid rules stop the scanner before database changes.
+
+## First run
+
+Copy photos into the configured photo directory, install the scanner requirements, and supply the required GIF assets before launching the display. Then create or update the catalog:
+
+```bash
+python picturesDB5.py
+./start-picture-frame.bash --nopushover
+```
+
+Run the scanner only against an available photo library: it removes catalog entries for missing files. Back up an existing database before scanning or importing. The portable `start-picture-frame.bash` launcher runs in the foreground, works from any working directory, and forwards arguments unchanged. It uses `python3` from PATH by default; override it with `PYTHON=/absolute/path/to/python ./start-picture-frame.bash --nopushover`. Activate your virtual environment first if applicable. Local deployment wrappers such as `picture-frame.bash` are not distributed.
+
+## Browser interface
+
+Set `WEB_DIR` in `picture-frame.ini` to the absolute path of `webserver/` with a trailing slash. Restart the frame; Python launches the Node server automatically. Open `http://localhost:8000/` on the frame or use its LAN address on another device.
+
+**Security:** The web interface has no authentication and exposes control and log endpoints, including restart and power controls. Use it only on a trusted private network; do not forward port 8000 to the internet. Power commands may require operating-system privileges. Do not grant unrestricted sudo access just to enable these controls.
+
+## Testing and development
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m coverage run -m unittest discover -s tests -v
+python -m coverage report -m
+python -m coverage html
+(cd webserver && npm test)
+```
+
+Stop the running frame before HTTP integration tests so port 8000 is free. `(cd webserver && npm run coverage)` runs Node coverage (Node 22 recommended). `./picture-frame_test.bash` runs the broader suite, benchmarks, opens the HTML coverage report and launches the GUI; use the commands above for headless testing.
+
+The Phase 38f baseline reported 360 Python tests and 100% statement and branch coverage. Eighteen JavaScript tests passed; one HTTP integration test was blocked by the missing Express dependency in that environment. Coverage is not a substitute for live hardware and browser testing.
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| `start-picture-frame.bash` | Portable foreground launcher |
+| `documentation/` | Development phase reports |
+| `picture-frame.py` | Tkinter application and slideshow controller |
+| `picturesDB5.py` | SQLite catalog and metadata scanner |
+| `pictureframe/` | Display, configuration, diagnostics and transport helpers |
+| `envconfigparser/` | Environment-aware typed INI parser |
+| `openweather/`, `tkdialogs/`, `unbuflogger/` | Bundled reusable components |
+| `webserver/` | Node/Express server, browser assets and JavaScript tests |
+| `tests/` | Python regression tests |
+| `benchmarks/` | Performance and resource stability benchmarks |
+
+## Contributing
+
+Use focused changes with regression tests. Run Python and JavaScript tests before opening a pull request on GitHub or merge request on GitLab. Report reproducible steps, relevant sanitized logs, and software versions when filing issues.
+
+## Privacy and repository hygiene
+
+Never commit real INI files, API keys, phone numbers, personal photos, catalogs, generated thumbnails or private logs. The supplied `.gitignore` excludes common local artifacts, but does not untrack previously committed files. Review tracked files and Git history before publishing; rotate any previously exposed credentials. Review the legacy person-name normalization and default group rules in `picturesDB5.py` for personal data and deployment-specific assumptions.
+
+### Standalone benchmarks
+
+Run from the repository root with the development dependencies installed:
+
+```bash
+python3 -m benchmarks.benchmark_frame
+python3 -m benchmarks.benchmark_indexes
+python3 -m benchmarks.benchmark_memory
+python3 -m benchmarks.benchmark_stability --iterations 200
+```
+
+Benchmarks use synthetic data and temporary databases. The frame and stability
+benchmarks reuse the test support loader. Benchmark code is excluded from
+application coverage.
+
+
+### Continuous integration
+
+GitHub Actions (`.github/workflows/tests.yml`) and GitLab CI (`.gitlab-ci.yml`)
+run headless Python 3.13 tests with a 100% combined statement/branch coverage
+requirement, plus Node.js 22 tests and coverage in a separate job. GitLab's
+existing security scanning templates remain enabled. Reports are available as
+CI artifacts; no personal INI files or startup script are required.
+
+## License
+
+See [LICENSE](LICENSE). Confirm the intended license and third-party component permissions before public distribution.

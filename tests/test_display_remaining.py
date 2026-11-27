@@ -1,0 +1,115 @@
+"""Exercise display labels, people selection and system callbacks headlessly."""
+import unittest
+from unittest.mock import Mock, MagicMock, patch
+from test_support import make_display
+
+
+class DisplayRemainingTests(unittest.TestCase):
+    def setUp(self):
+        self.m, self.d = make_display()
+        m, d = self.m, self.d
+        d.restartTS = 0
+        d.screen = Mock()
+        d.lastBorderColor = d.lastTextColor = 'white'
+
+    def test_labels(self):
+        m, d = self.m, self.d
+        d.getCurrentImagePath = Mock(return_value='long-photo-name.jpg')
+        d.getCurrentImageIndex = Mock(return_value=2)
+        d.get_num_displayed = Mock(return_value=5)
+        d.getCurrentImageRotation = Mock(return_value=90)
+        d.isCurrentImageShown = Mock(return_value=True)
+        m.LOCAL_DIR = '/photos/'
+        d.canvas = Mock()
+        d.canvas.winfo_width.return_value = 25
+        with patch.object(m.tkFont, 'Font') as font:
+            font.return_value.measure.side_effect = len
+            self.assertIn('⋯', d.getCurrentImageText())
+        d.showingDayFrame = None
+        d.textFrame = Mock()
+        d.textLabel = Mock()
+        text_frame = d.textFrame
+        d.isShowingThisDay = Mock(return_value=True)
+        with patch.object(m, 'Frame'), patch.object(m, 'Label') as label:
+            label.return_value = MagicMock()
+            d.addShowingDayYear(dict(year=2020, month=2, day=3))
+            self.assertEqual(label.call_args.kwargs['text'], '⋳ 2020/02/03 ⋻')
+            text_frame.destroy.assert_called_once()
+            self.assertIsNone(d.textLabel)
+            self.assertIsNone(d.textFrame)
+            d.isShowingThisDay.return_value = False
+            d.addShowingDayYear(dict(year=2021, month=4, day=5))
+            label.return_value.__setitem__.assert_called_with('text', '2021/04/05')
+
+    def test_people(self):
+        m, d = self.m, self.d
+        class Var:
+            def __init__(self, value=False): self.value = value
+            def get(self): return self.value
+            def set(self, value): self.value = value
+        m.BooleanVar = type("BooleanVar", (Var,), {})
+        any_var = Var('Family')
+        d.people = {'Any': {'var': any_var}, 'A': {'var': m.BooleanVar(), 'menuIndex': 1}, 'B': {'var': m.BooleanVar(True), 'menuIndex': 2}}
+        d.groups = {'Family': ['A']}
+        d.peopleMenu = Mock()
+        d.peopleMenu.entrycget.return_value = ' Name'
+        m.picturesDB5 = Mock()
+        m.writeToWebServer = Mock()
+        self.assertEqual(d.getGroupNames(), ['Family'])
+        self.assertEqual(d.getPeopleNames(), ['A', 'B'])
+        d.assignGroup()
+        m.picturesDB5.assign_people.assert_called_with(['A'])
+        self.assertFalse(d.people['B']['var'].get())
+        d.people['B']['var'].set(True)
+        d.assign_people()
+        self.assertEqual(any_var.get(), 'Other')
+        m.picturesDB5.assign_people.assert_called_with(['A', 'B'])
+        any_var.set('Unknown')
+        d.assignGroup()
+        m.picturesDB5.assign_people.assert_called_with([])
+        self.assertEqual([c.args[0] for c in m.writeToWebServer.call_args_list], [
+            's:selectedGroup=Family\n', 'a:selectedPeople=["A"]\n',
+            's:selectedGroup=Other\n', 'a:selectedPeople=["A", "B"]\n',
+            's:selectedGroup=Unknown\n', 'a:selectedPeople=[]\n',
+        ])
+
+    def test_system_callbacks(self):
+        m, d = self.m, self.d
+        d._stop_display = Mock(return_value=False)
+        with patch.object(m.os, 'execvp') as execute, patch.object(m.sys, 'argv', ['picture-frame.py', '--nopushover', 'a/./b']):
+            d.restart()
+            execute.assert_not_called()
+            d._stop_display.return_value = True
+            d.restart()
+            execute.assert_called_once_with(m.sys.executable, [m.sys.executable, m.os.path.abspath(m.__file__), '--nopushover', 'a/./b'])
+        d.reboot()
+        self.assertIn('reboot', d._stop_display.call_args.kwargs['command'])
+        d.shutdown()
+        self.assertIn('shutdown', d._stop_display.call_args.kwargs['command'])
+        d.editFrame = Mock()
+        d.dateTimeFrame = Mock()
+        d.editFrameWidth = 100
+        d.dateTimeFrameWidth = 200
+        d.showTime = False
+        d.toggleTimeDisplay()
+        self.assertTrue(d.showTime)
+        d.toggleTimeDisplay()
+        self.assertFalse(d.showTime)
+
+    def test_send_text(self):
+        m, d = self.m, self.d
+        d.textFrame = None
+        d.showingDayLabel = {'text': '2020/02/03'}
+        d.saveCanvasAsImage = Mock(return_value='photo.png')
+        with patch.object(m, 'Frame'), patch.object(m, 'Label') as label, patch.object(m, 'send_picture', return_value='mock-provider') as send:
+            label.return_value = MagicMock()
+            d.sendText('5550100', 'Test')
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[:3], ('photo.png', '5550100', '2020/02/03'))
+            self.assertEqual(d.lastTextName, 'Test')
+            self.assertEqual(d.lastTextNumber, '5550100')
+            d.sendText('5550101', 'Other')
+            d.textLabel.__setitem__.assert_called_with('text', 'Sending text to Other at 5550101 mock-provider')
+            send.side_effect = RuntimeError('offline')
+            d.sendText('5550102', 'Failure')
+            m.logException.assert_called_once()

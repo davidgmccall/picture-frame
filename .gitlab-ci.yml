@@ -17,3 +17,36 @@ variables:
   SECRET_DETECTION_ENABLED: 'true'
 secret_detection:
   stage: secret-detection
+
+python-tests:
+  stage: test
+  image: python:3.13-bookworm
+  before_script:
+    - apt-get update && apt-get install -y tk-dev nodejs
+    - python -m pip install -r requirements.txt -r requirements-dev.txt
+  script:
+    - python -m coverage run -m unittest discover -s tests -v
+    - python -m coverage html
+    - python -m coverage xml
+    - python -m coverage report --fail-under=100
+  artifacts:
+    when: always
+    paths:
+      - htmlcov/
+      - coverage.xml
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+
+javascript-tests:
+  stage: test
+  image: node:22-bookworm
+  script:
+    - cd webserver
+    - npm ci
+    - bash -o pipefail -c 'npm run coverage | tee javascript-coverage.txt'
+  artifacts:
+    when: always
+    paths:
+      - webserver/javascript-coverage.txt

@@ -1,0 +1,150 @@
+/* Local equivalents for the Bootstrap styles used by frame.html. */
+*, *::before, *::after { box-sizing: border-box; }
+body {
+    margin: 0;
+    font: 14px/1.42857143 "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: #333;
+    background-color: #fff;
+}
+button, input { font: inherit; color: inherit; margin: 0; }
+img { vertical-align: middle; }
+label { display: inline-block; max-width: 100%; margin-bottom: 5px; font-weight: 700; }
+input[type="radio"] { margin-top: 4px; line-height: normal; }
+.btn-group { position: relative; vertical-align: middle; }
+.btn {
+    display: inline-block;
+    position: relative;
+    padding: 10px 16px;
+    font-size: 18px;
+    line-height: 1.3333333;
+    font-weight: 400;
+    text-align: center;
+    white-space: nowrap;
+    vertical-align: middle;
+    cursor: pointer;
+    user-select: none;
+    border: 1px solid transparent;
+    border-radius: 6px;
+}
+.btn-primary { color: #fff; background-color: #337ab7; border-color: #2e6da4; }
+.btn-primary:hover, .btn-primary:focus, .btn-primary:active {
+    color: #fff; background-color: #286090; border-color: #204d74;
+}
+.btn:focus-visible { outline: 2px solid #222; outline-offset: -3px; }
+.btn-primary:disabled {
+    background-color: #337ab7; border-color: #2e6da4;
+    cursor: not-allowed; opacity: .65;
+}
+.btn-group > .btn + .btn { margin-left: -1px; }
+.btn-group > .btn:not(:first-child) { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.btn-group > .btn:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.btn-group > .btn:hover, .btn-group > .btn:focus, .btn-group > .btn:active { z-index: 2; }
+.container {
+    position: relative;
+    padding-right: 15px;
+    padding-left: 15px;
+    margin-left: auto;
+    margin-right: auto;
+}
+@media (min-width: 768px) { .container { width: 750px; } }
+@media (min-width: 992px) { .container { width: 970px; } }
+@media (min-width: 1200px) { .container { width: 1170px; } }
+
+div {
+    margin: 4px;
+}
+
+.btn-group.special {
+  display: flex;
+}
+
+.special .btn {
+  flex: 1;
+}
+
+.xxsmall {
+    font-size: 75%;
+}
+
+.xxlarge {
+    font-size: 125%;
+}
+
+.xlarge {
+    font-size: x-large;
+}
+
+.lds-facebook {
+  display: inline-block;
+  position: relative;
+  width: 80px;
+  height: 80px;
+}
+
+#Other {
+    display: none;
+}
+
+#groups div,
+#people div {
+    display: inline-block;
+}
+
+input[name="group"],
+input[name="people"] {
+    margin-left: 10px;
+    margin-right: 2px;
+}
+
+#loading {
+    z-index: 10;
+    position: absolute;
+    left: 50%;
+    top: 180px;
+    display: none;
+}
+
+.lds-facebook div {
+  display: inline-block;
+  position: absolute;
+  width: 16px;
+  background: #79a8d0;
+  border: 3px solid #286090;
+  animation: lds-facebook 1.2s cubic-bezier(0, 0.5, 0.5, 1) infinite;
+}
+.lds-facebook div:nth-child(1) {
+  left: 8px;
+  animation-delay: -0.24s;
+}
+.lds-facebook div:nth-child(2) {
+  left: 32px;
+  animation-delay: -0.12s;
+}
+.lds-facebook div:nth-child(3) {
+  left: 56px;
+  animation-delay: 0;
+}
+@keyframes lds-facebook {
+  0% {
+    top: 8px;
+    height: 92px;
+  }
+  50%, 100% {
+    top: 24px;
+    height: 64px;
+  }
+}
+.top-right, .top-left, .bottom-right, .bottom-left {
+    position: absolute;
+    background: #79a8d0;
+    border: 3px solid #286090;
+    color: white;
+    padding: 4px;
+    margin: 0;
+}
+.top-right, .top-left { top: 0; }
+.bottom-right, .bottom-left { bottom: 0; }
+.top-right, .bottom-right { right: 16px; }
+
+/* Valid block containers for dynamically generated filter rows. */
+#names, #groups, #people { display: inline; margin: 0; }

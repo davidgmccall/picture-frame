@@ -1,0 +1,298 @@
+"""Image loading and navigation through the real display methods."""
+from pictureframe.collage_state import FOUR_COLLAGE
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from PIL import Image
+from test_support import make_display
+
+
+class DisplayNavigationTests(unittest.TestCase):
+    def setUp(self):
+        self.m, self.d = make_display()
+        m, d = self.m, self.d
+        m.frameSendToWebServer = None
+        d.setAnimation = Mock()
+        d.cancelCollage = Mock()
+        d.canvas = Mock()
+        d.canvas.winfo_width.return_value = 100
+        d.canvas.winfo_height.return_value = 100
+        d.currentImages = []
+        d.showingThisDay = False
+        d.collage = m.NO_COLLAGE.copy()
+        d.currentImageData = dict(id=1, path='photo.png', rotation=90, show=True)
+        d.getBrightness = Mock(return_value=1)
+        d.addShowingDayYear = Mock()
+        d.lastSaved = None
+        m.picturesDB5 = Mock()
+
+    def test_open_image_and_web_export(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.THUMBNAIL = False
+            m.COLOR_BACKGROUND = True
+            Image.new('RGB', (40, 20), 'red').save(Path(directory)/'photo.png')
+            (Path(directory)/'cur.png').touch()
+            with patch.object(m, 'writeToWebServer') as web:
+                self.assertTrue(d.openImage())
+                self.assertEqual(d.currentImage().size, (20, 40))
+                self.assertTrue((Path(directory)/'cur.png').exists())
+                d.canvas.configure.assert_called_with(bg='#ff0000')
+                web.reset_mock()
+                self.assertTrue(d.openImage())
+                self.assertFalse(any('imageWidth' in c.args[0] for c in web.call_args_list))
+            d.currentImageData['path'] = 'missing.png'
+            self.assertFalse(d.openImage())
+            m.logger.warning.assert_called_with("Image unavailable: %s", str(Path(directory)/"missing.png"))
+            d.currentImageData = None
+            self.assertFalse(d.openImage())
+
+    def test_missing_image_removal_guards(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            d.currentImageData['path'] = 'missing.png'
+            self.assertFalse(d.openImage())
+            m.picturesDB5.remove_missing_picture.assert_called_once_with(m.FRAME_DB, 'missing.png')
+            m.picturesDB5.remove_missing_picture.reset_mock()
+            d.currentImageData['path'] = 'unmounted/missing.png'
+            self.assertFalse(d.openImage())
+            m.picturesDB5.remove_missing_picture.assert_not_called()
+            with patch.object(m.image_processing.FailedImages, 'signature', side_effect=PermissionError('denied')):
+                self.assertFalse(d.openImage())
+            m.picturesDB5.remove_missing_picture.assert_not_called()
+
+    def test_failed_web_replace_preserves_published_image(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.THUMBNAIL = m.COLOR_BACKGROUND = False
+            with Image.new('RGB', (40, 20), 'red') as source:
+                source.save(Path(directory) / 'photo.png')
+            published = Path(directory) / 'cur.png'
+            published.write_bytes(b'previous thumbnail')
+            with patch.object(m.os, 'replace', side_effect=OSError('publication failed')), patch.object(m, 'writeToWebServer') as web:
+                self.assertTrue(d.openImage())
+                self.assertEqual(published.read_bytes(), b'previous thumbnail')
+                self.assertIsNone(d.lastSaved)
+                self.assertFalse(any('imageWidth=' in c.args[0] or 'imageHeight=' in c.args[0] or 'imageFileSize=' in c.args[0] or 'imageHash=' in c.args[0] for c in web.call_args_list))
+            with patch.object(m, 'writeToWebServer'):
+                self.assertTrue(d.openImage())
+            with Image.open(published) as result:
+                self.assertEqual(result.size, (20, 40))
+            self.assertFalse((Path(directory) / 'cur.tmp').exists())
+
+    def test_rotated_image_resized_only_once(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.START_WEBSERVER = m.COLOR_BACKGROUND = False
+            with Image.new('RGB', (400, 200), 'red') as source:
+                source.putpixel((0, 0), (0, 255, 0))
+                source.save(Path(directory) / 'photo.png')
+                with source.convert('RGBA').rotate(90, expand=True) as expected:
+                    with patch.object(d, 'setImage', wraps=d.setImage) as resize:
+                        self.assertTrue(d.openImage())
+                        resize.assert_called_once()
+                    self.assertEqual(d.currentImage().tobytes(), expected.tobytes())
+
+    def test_open_corrupt_image_returns_false(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.START_WEBSERVER = m.COLOR_BACKGROUND = False
+            (Path(directory) / 'photo.png').write_bytes(b'not an image')
+            self.assertIs(d.openImage(), False)
+            m.logException.assert_not_called()
+            m.logger.warning.assert_called_once()
+            self.assertEqual(d.currentImages, [])
+            with patch.object(m.image_processing, 'load_picture', wraps=m.image_processing.load_picture) as load:
+                self.assertFalse(d.openImage())
+                load.assert_not_called()
+                with Image.new('RGB', (40, 20)) as source:
+                    source.save(Path(directory) / 'photo.png')
+                self.assertTrue(d.openImage())
+                load.assert_called_once()
+
+    def test_truncated_jpeg_preserves_collage(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.START_WEBSERVER = m.COLOR_BACKGROUND = False
+            path = Path(directory) / 'photo.png'
+            with Image.new('RGB', (100, 100)) as source:
+                source.save(path, format='JPEG')
+            path.write_bytes(path.read_bytes()[:-50])
+            d.collage = FOUR_COLLAGE.copy()
+            before = d.collage.copy()
+            self.assertFalse(d.openImage())
+            self.assertEqual(d.collage, before)
+            self.assertEqual(d.currentImages, [])
+            m.logException.assert_not_called()
+
+    def test_collage_append_and_first_web_export(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.THUMBNAIL = m.COLOR_BACKGROUND = False
+            Image.new('RGB', (40, 20), 'red').save(Path(directory)/'photo.png')
+            d.currentImageData['rotation'] = 0
+            d.collage = FOUR_COLLAGE.copy()
+            d.collage['count'] = d.collage['numImages'] - 1
+            with patch.object(m, 'writeToWebServer'):
+                self.assertTrue(d.openImage())
+                first = d.currentImages[0]
+                self.assertTrue((Path(directory)/'cur.png').exists())
+                d.collage['count'] -= 1
+                self.assertTrue(d.openImage())
+                self.assertEqual(len(d.currentImages), 2)
+                self.assertIs(d.currentImages[0], first)
+                self.assertEqual(d.currentImage().size, (40, 20))
+
+    def test_failed_preparation_preserves_previous_image(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.START_WEBSERVER = m.COLOR_BACKGROUND = False
+            (Path(directory) / 'photo.png').touch()
+            d.currentImageData['rotation'] = 0
+            with Image.new('RGBA', (40, 20)) as old:
+                previous = [{'original': old, 'resized': old, 'canvasID': 1}]
+                d.currentImages = previous
+                new = Image.new('RGBA', (40, 20))
+                with patch.object(m.image_processing, 'load_picture', return_value=new), patch.object(d, 'setImage', return_value=False):
+                    self.assertFalse(d.openImage())
+                self.assertIs(d.currentImages, previous)
+                d.canvas.delete.assert_not_called()
+                with self.assertRaises(ValueError):
+                    new.getpixel((0, 0))
+                old.getpixel((0, 0))
+
+    def test_failed_collage_append_preserves_slots(self):
+        d = self.d
+        with Image.new('RGBA', (40, 20)) as old, Image.new('RGBA', (40, 20)) as new:
+            d.currentImages = [{'original': old, 'resized': old}]
+            with patch.object(d, 'setImage', side_effect=RuntimeError('resize')):
+                with self.assertRaises(RuntimeError):
+                    d.addCurrentImage(new)
+            self.assertEqual(len(d.currentImages), 1)
+            self.assertIs(d.currentImages[0]['original'], old)
+
+    def test_nonessential_display_updates_do_not_reject_image(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.START_WEBSERVER = False
+            m.COLOR_BACKGROUND = True
+            with Image.new('RGB', (40, 20)) as source:
+                source.save(Path(directory) / 'photo.png')
+            d.canvas.configure.side_effect = RuntimeError('background')
+            d.addShowingDayYear.side_effect = RuntimeError('label')
+            self.assertTrue(d.openImage())
+            self.assertEqual(len(d.currentImages), 1)
+            self.assertEqual(m.logException.call_count, 2)
+
+    def test_brightness_fallback(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.START_WEBSERVER = m.COLOR_BACKGROUND = False
+            Image.new('RGB', (40, 20)).save(Path(directory)/'photo.png')
+            d.getBrightness.side_effect = ValueError('sensor')
+            self.assertTrue(d.openImage())
+            self.assertEqual(m.logException.call_args.kwargs, {'pushOver': False})
+
+    def test_rotation_and_visibility(self):
+        m, d = self.m, self.d
+        d.showCurrentImage = Mock()
+        m.FRAME_DB = 'frame.db'
+        m.IMPORT_DIR = '/imports'
+        def rotate(db, ident, angle):
+            return dict(d.currentImageData, rotation=angle)
+        m.picturesDB5.update_rotation.side_effect = rotate
+        for method, expected_angles in (
+            ('rotate90', (0, 90, 180, -90)),
+            ('rotateM90', (180, -90, 0, 90)),
+            ('rotate180', (90, 180, -90, 0)),
+        ):
+            for start, expected in zip((-90, 0, 90, 180), expected_angles):
+                with self.subTest(method=method, start=start):
+                    d.currentImageData['rotation'] = start
+                    getattr(d, method)()
+                    self.assertEqual(d.currentImageData['rotation'], expected)
+                    m.picturesDB5.update_rotation.assert_called_with('frame.db',1,expected)
+        m.picturesDB5.update_show.return_value = dict(d.currentImageData, show=False)
+        d.toggleShow()
+        self.assertFalse(d.currentImageData['show'])
+        m.picturesDB5.update_show.assert_called_once_with('frame.db',1,False)
+
+    def test_navigation(self):
+        m, d = self.m, self.d
+        d.showCurrentImage = Mock()
+        for direction in ('prior','next','home','end'):
+            row = dict(d.currentImageData, id=2)
+            query = getattr(m.picturesDB5, direction)
+            query.return_value = row
+            getattr(d, direction)()
+            self.assertIs(d.currentImageData, row)
+            query.return_value = None
+            d.showCurrentImage.reset_mock()
+            getattr(d, direction)()
+            d.showCurrentImage.assert_not_called()
+        d.currentImageData = None
+        m.picturesDB5.next.reset_mock()
+        d.next()
+        m.picturesDB5.next.assert_not_called()
+
+    def test_failed_navigation_preserves_displayed_metadata(self):
+        m, d = self.m, self.d
+        previous = d.currentImageData
+        d.showingThisDay = True
+        m.picturesDB5.next.return_value = dict(previous, id=2, path='missing.png')
+        d.showCurrentImage = Mock(return_value=False)
+        d.next()
+        self.assertIs(d.currentImageData, previous)
+        self.assertTrue(d.showingThisDay)
+        d.showCurrentImage.return_value = True
+        d.next()
+        self.assertEqual(d.currentImageData['id'], 2)
+        self.assertFalse(d.showingThisDay)
+
+    def test_navigation_skips_failed_images(self):
+        m, d = self.m, self.d
+        for direction, step in (('next', 'next'), ('prior', 'prior'),
+                                ('home', 'prior'), ('end', 'next')):
+            with self.subTest(direction=direction):
+                previous = d.currentImageData
+                bad = dict(previous, id=20)
+                good = dict(previous, id=21)
+                query = getattr(m.picturesDB5, direction)
+                follow = getattr(m.picturesDB5, step)
+                if direction == step:
+                    query.side_effect = [bad, good]
+                else:
+                    query.return_value = bad
+                    follow.side_effect = [good]
+                d.showCurrentImage = Mock(side_effect=[False, True])
+                getattr(d, direction)()
+                self.assertIs(d.currentImageData, good)
+                follow.assert_called_with(m.FRAME_DB, bad)
+                follow.side_effect = None
+
+    def test_navigation_exhausts_candidates(self):
+        m, d = self.m, self.d
+        previous = d.currentImageData
+        d.showingThisDay = True
+        m.picturesDB5.next.side_effect = [dict(previous, id=20), None]
+        d.showCurrentImage = Mock(return_value=False)
+        d.next()
+        self.assertIs(d.currentImageData, previous)
+        self.assertTrue(d.showingThisDay)

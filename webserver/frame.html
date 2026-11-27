@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>Picture Frame</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="frame.css">
+    <link rel="apple-touch-icon" sizes="57x57" href="/favicon/apple-icon-57x57.png">
+    <link rel="apple-touch-icon" sizes="60x60" href="/favicon/apple-icon-60x60.png">
+    <link rel="apple-touch-icon" sizes="72x72" href="/favicon/apple-icon-72x72.png">
+    <link rel="apple-touch-icon" sizes="76x76" href="/favicon/apple-icon-76x76.png">
+    <link rel="apple-touch-icon" sizes="114x114" href="/favicon/apple-icon-114x114.png">
+    <link rel="apple-touch-icon" sizes="120x120" href="/favicon/apple-icon-120x120.png">
+    <link rel="apple-touch-icon" sizes="144x144" href="/favicon/apple-icon-144x144.png">
+    <link rel="apple-touch-icon" sizes="152x152" href="/favicon/apple-icon-152x152.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/favicon/apple-icon-180x180.png">
+    <link rel="icon" type="image/png" sizes="192x192"  href="/favicon/android-icon-192x192.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon/favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="96x96" href="/favicon/favicon-96x96.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon/favicon-16x16.png">
+    <link rel="manifest" href="/favicon/manifest.json">
+    <meta name="msapplication-TileColor" content="#ffffff">
+    <meta name="msapplication-TileImage" content="/favicon/ms-icon-144x144.png">
+    <meta name="theme-color" content="#ffffff">
+  </head>
+  <body>
+    <div class="btn-group special" role="group" aria-label="Frame controls">
+      <button id="reboot" type="button" class="btn btn-primary" title="Reboot" aria-label="Reboot"><img src="icons/reboot.png" alt=""></button>
+      <button id="shutdown" type="button" class="btn btn-primary" title="Shutdown" aria-label="Shutdown"><img src="icons/shutdown.png" alt=""></button>
+      <button id="restart" type="button" class="btn btn-primary" title="Restart" aria-label="Restart"><img src="icons/restart.png" alt=""></button>
+      <button id="review" type="button" class="btn btn-primary" title="Review" aria-label="Review"><img src="icons/review.png" alt=""></button>
+      <button id="remainingSecs" type="button" class="btn btn-primary" disabled>0s</button>
+    </div>
+    <div class="btn-group special" role="group" aria-label="Image navigation">
+      <button id="last"    type="button" class="btn btn-primary" title="Go to last image" aria-label="Go to last image"><span class="xxlarge">&#x21E4;</span></button>
+      <button id="previous" type="button" class="btn btn-primary" title="Previous Image" aria-label="Previous Image"><span class="xxlarge">&#x21FD;</span></button>
+      <button id="next"     type="button" class="btn btn-primary" title="Next Image" aria-label="Next Image"><span class="xxlarge">&#x21FE;</span></button>
+      <button id="first"     type="button" class="btn btn-primary" title="Go to first image" aria-label="Go to first image"><span class="xxlarge">&#x21E5;</span></button>
+      <button id="count"    type="button" class="btn btn-primary" disabled><span id="index">0</span> of <span id="length">#</span></button>
+    </div>
+    <div class="btn-group special" role="group" aria-label="Image controls">
+      <button id="r90"  type="button" class="btn btn-primary" title="Rotate Image Clockwise" aria-label="Rotate Image Clockwise"><span class="xxlarge">&#x27f3;</span></button>
+      <button id="rm90" type="button" class="btn btn-primary" title="Rotate Image Anti-Clockwise" aria-label="Rotate Image Anti-Clockwise"><span class="xxlarge">&#x27f2;</span></button>
+      <button id="r180" type="button" class="btn btn-primary" title="Flip Image Top/Bottom" aria-label="Flip Image Top/Bottom"><span class="xxlarge">&#x2195;</span></button>
+      <button id="play" type="button" class="btn btn-primary" title="Toggle Animation" aria-label="Toggle Animation"><span class="xxlarge">&#x23f8;</span></button>
+      <button id="show" type="button" class="btn btn-primary" title="Toggle Showing Image" aria-label="Toggle Showing Image"><span class="xlarge">&#x1f6ab;</span></button>
+    </div>
+    <div id="loading" role="status" aria-label="Loading image">
+      <div class="lds-facebook"><div></div><div></div><div></div></div>
+    </div>
+    <div class="container">
+      <img id="image" src="curImage" alt="Current picture frame image" style="width:100%;">
+      <div class="top-left">rotation</div>
+      <div class="top-right">filename</div>
+      <div class="bottom-left">dimensions</div>
+      <div class="bottom-right">filesize</div>
+    </div>
+
+    <div class="btn-group special" role="group" aria-label="Log and uptime">
+      <button id="log" type="button" class="btn btn-primary" title="Log" aria-label="Log"><img src="icons/log.png" alt=""></button>
+      <button type="button" class="btn btn-primary" disabled><span id="uptime" class="xxsmall">Start and Up Time</span></button>
+    </div>
+    <div id="names" role="group" aria-label="Image filters">
+      <input type="radio" id="Other" aria-label="Other" name="group" value="Other">
+      <input type="radio" id="Any" name="group" value="Any" checked><label for="Any">Any</label>
+      <div id="groups" role="group" aria-label="Groups">
+      </div>
+      <div id="people" role="group" aria-label="People">
+      </div>
+    </div>
+    <script src="frame.js"></script>
+  </body>
+</html>

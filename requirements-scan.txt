@@ -1,0 +1,3 @@
+-r requirements.txt
+# XMP metadata scanning also requires the system Exempi library.
+python-xmp-toolkit

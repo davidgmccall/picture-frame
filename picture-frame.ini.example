@@ -1,0 +1,63 @@
+; Copy to picture-frame.ini. Keep the real configuration private.
+; DEFAULT applies to all hosts; add a [hostname] section for overrides.
+[DEFAULT]
+ALLOW_COLLAGE = TRUE
+ALSO_STDOUT = False
+ANIMATION_DURATION = 100
+BORDER_COLOR_DAY = #ddd
+BORDER_COLOR_EVENING = #777
+BORDER_COLOR_NIGHT = #222
+BRIGHTNESS_DAY = 1.0
+BRIGHTNESS_EVENING = 0.5
+BRIGHTNESS_NIGHT = 0.2
+BRIGHTNESS_NIGHT_START = 22
+BRIGHTNESS_NIGHT_END = 5
+COLOR_BACKGROUND = True
+DEBUG = False
+DEFAULT_HOME_TODAY = False
+IMPORT_DIR = None
+INFO_PANE_WIDTH = None
+FRAME_DB = ${HOME}/.local/share/picture-frame/frame.db
+# Writable weather icon directory; solar GIFs here override bundled assets.
+ICON_DIR = ${HOME}/.local/share/picture-frame/icons/
+INSIDE_TEMP_SIZE = 30
+LOCAL_DIR = ${HOME}/Pictures/picture-frame/
+LOG_CLEAR_ON_START = False
+LOG_FILE = ${HOME}/.local/share/picture-frame/frame.log
+LUX_EVENING = 2
+LUX_NIGHT = 1
+NEW_IMAGE_STEPS = 200
+PAD_Y = 20
+REBOOT_COUNT = 2
+WEATHER_API_KEY =
+WEATHER_LATITUDE = 0.0
+WEATHER_LONGITUDE = 0.0
+WEATHER_UNITS = imperial
+REPEATS_NIGHT_END = 7
+REPEATS_NIGHT_START = 21
+REPEATS_WEEKDAY_END = 18
+REPEATS_WEEKDAY_START = 8
+SHOW_TIME = False
+STARTEND = False
+TEMPERATURE_FILE = None
+TEXT_COLOR_DAY = #ddd
+TEXT_COLOR_EVENING = #777
+TEXT_COLOR_NIGHT = #222
+THUMBNAIL = True
+TRACE = False
+VIEW_DURATION = 30
+WAIT_SECS = 90
+WEB_DIR =
+MMS_DIR = ${HOME}/.local/share/picture-frame/mms/
+TEXT_RECIPIENTS = {}
+TEXT_DEFAULT_RECIPIENT =
+IMGBB_API_KEY =
+TWILIO_ACCOUNT_SID =
+TWILIO_AUTH_TOKEN =
+TWILIO_MSG_SVC_ID =
+CLICKSEND_USERNAME =
+CLICKSEND_PASSWORD =
+WEBSERVER_LOG_FILE = ${HOME}/.local/share/picture-frame/webserver.log
+
+; [my-frame]
+; DEBUG = True
