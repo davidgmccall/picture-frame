@@ -22,13 +22,17 @@ A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi syste
 
 ## Installation
 
-From a checkout of this repository, on Debian or Ubuntu:
+For a fresh installation on Debian or Ubuntu (skip the clone and `cd` commands if you already have a checkout):
 
 ```bash
 sudo apt install python3 python3-venv python3-tk libexempi8 git
+git clone https://gitlab.com/davidgmccall-group/picture-frame.git
+cd picture-frame
 python3 -m venv .venv
 source .venv/bin/activate
+python -m pip install --upgrade pip
 python -m pip install -r requirements-scan.txt
+python -m pip check
 ```
 
 For a display-only installation, use `python -m pip install -r requirements.txt` instead; Exempi is only needed for metadata scanning. For optional MMS messaging, run `python -m pip install -r requirements-messaging.txt`. This includes a legacy ClickSend SDK fetched from Git. The optional Pushover and hardware modules are not bundled as required dependencies. For coverage and benchmarks, additionally install `python -m pip install -r requirements-dev.txt`. Python dependencies are not fully version-locked; use a tested environment for deployment.
@@ -44,8 +48,8 @@ For the web interface, install Node.js and npm, then run:
 Copy the example files without overwriting any existing configuration:
 
 ```bash
-cp -n picture-frame.ini.example picture-frame.ini
-cp -n picturesDB5.ini.example picturesDB5.ini
+[ -e picture-frame.ini ] || cp picture-frame.ini.example picture-frame.ini
+[ -e picturesDB5.ini ] || cp picturesDB5.ini.example picturesDB5.ini
 mkdir -p "$HOME/Pictures/picture-frame" \
   "$HOME/.local/share/picture-frame/icons" \
   "$HOME/.local/share/picture-frame/mms"
@@ -76,9 +80,10 @@ Scanner name normalization is optional. In private `picturesDB5.ini`, set `PERSO
 
 ## First run
 
-Copy photos into the configured photo directory, install the scanner requirements, and supply the required GIF assets before launching the display. Then create or update the catalog:
+Copy photos into the configured photo directory and install the scanner requirements before launching the display. The sunrise and sunset GIFs are bundled; no additional solar graphics are required. Activate the virtual environment, then create or update the catalog:
 
 ```bash
+source .venv/bin/activate
 python picturesDB5.py
 ./start-picture-frame.bash --nopushover
 ```
@@ -87,11 +92,13 @@ Run the scanner only against an available photo library: it removes catalog entr
 
 ## Browser interface
 
-Set `WEB_DIR` in `picture-frame.ini` to the absolute path of `webserver/` with a trailing slash. Restart the frame; Python launches the Node server automatically. Open `http://localhost:8000/` on the frame or use its LAN address on another device.
+Install the web dependencies with `(cd webserver && npm ci)` if not already installed. Set `WEB_DIR` in `picture-frame.ini` to the absolute path of `webserver/` with a trailing slash. Run `printf '%s/webserver/\n' "$PWD"` from the repository root to obtain the path. Restart the frame; Python launches the Node server automatically. Open `http://localhost:8000/` on the frame or use its LAN address on another device.
 
 **Security:** The web interface has no authentication and exposes control and log endpoints, including restart and power controls. Use it only on a trusted private network; do not forward port 8000 to the internet. Power commands may require operating-system privileges. Do not grant unrestricted sudo access just to enable these controls.
 
 ## Testing and development
+
+Activate the virtual environment from the repository root before running these commands.
 
 ```bash
 python -m pip install -r requirements-dev.txt
@@ -103,14 +110,13 @@ python -m coverage html
 
 Stop the running frame before HTTP integration tests so port 8000 is free. `(cd webserver && npm run coverage)` runs Node coverage (Node 22 recommended). `./picture-frame_test.bash` runs the broader suite, benchmarks, opens the HTML coverage report and launches the GUI; use the commands above for headless testing.
 
-The Phase 38f baseline reported 360 Python tests and 100% statement and branch coverage. Eighteen JavaScript tests passed; one HTTP integration test was blocked by the missing Express dependency in that environment. Coverage is not a substitute for live hardware and browser testing.
+The Python and JavaScript test and coverage commands above passed in a fresh Ubuntu checkout during clean-install validation. An isolated GUI installation also displayed synthetic photos and listed all six test photos in the browser interface. Use the commands above to obtain current test counts and coverage percentages. The Python CI coverage gate is 100%; JavaScript coverage is reported separately. Coverage is not a substitute for live hardware and browser testing.
 
 ## Project layout
 
 | Path | Purpose |
 | --- | --- |
 | `start-picture-frame.bash` | Portable foreground launcher |
-| `documentation/` | Development phase reports |
 | `picture-frame.py` | Tkinter application and slideshow controller |
 | `picturesDB5.py` | SQLite catalog and metadata scanner |
 | `pictureframe/` | Display, configuration, diagnostics and transport helpers |
@@ -126,7 +132,7 @@ Use focused changes with regression tests. Run Python and JavaScript tests befor
 
 ## Privacy and repository hygiene
 
-Never commit real INI files, API keys, phone numbers, personal photos, catalogs, generated thumbnails or private logs. The supplied `.gitignore` excludes common local artifacts, but does not untrack previously committed files. Review tracked files and Git history before publishing; rotate any previously exposed credentials. Review the legacy person-name normalization and default group rules in `picturesDB5.py` for personal data and deployment-specific assumptions.
+Never commit real INI files, API keys, phone numbers, personal photos, catalogs, generated thumbnails or private logs. The supplied `.gitignore` excludes common local artifacts, but does not untrack previously committed files. Review tracked files and Git history before publishing; rotate any previously exposed credentials. Keep custom person-name normalization and deployment-specific rules in private configuration.
 
 ### Standalone benchmarks
 
@@ -154,4 +160,4 @@ CI artifacts; no personal INI files or startup script are required.
 
 ## License
 
-See [LICENSE](LICENSE). Confirm the intended license and third-party component permissions before public distribution.
+Picture Frame is distributed under the MIT License; see [LICENSE](LICENSE). Third-party dependencies remain subject to their respective licenses.
