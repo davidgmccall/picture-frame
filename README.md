@@ -1,5 +1,9 @@
 # Picture Frame
 
+[![GitLab pipeline](https://gitlab.com/davidgmccall-group/picture-frame/badges/main/pipeline.svg)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
+[![Python coverage](https://gitlab.com/davidgmccall-group/picture-frame/badges/main/coverage.svg?job=python-tests)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
+[![JavaScript coverage gate](https://img.shields.io/badge/JavaScript%20coverage%20gate-100%25-blue)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
+
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
 
 ## Features
@@ -110,7 +114,7 @@ python -m coverage html
 
 Stop the running frame before HTTP integration tests so port 8000 is free. `(cd webserver && npm run coverage)` runs Node coverage (Node 22 recommended). `./picture-frame_test.bash` runs the broader suite, benchmarks, opens the HTML coverage report and launches the GUI; use the commands above for headless testing.
 
-The Python and JavaScript test and coverage commands above passed in a fresh Ubuntu checkout during clean-install validation. An isolated GUI installation also displayed synthetic photos and listed all six test photos in the browser interface. Use the commands above to obtain current test counts and coverage percentages. The Python CI coverage gate is 100%; JavaScript coverage is reported separately. Coverage is not a substitute for live hardware and browser testing.
+The Python and JavaScript test and coverage commands above passed in a fresh Ubuntu checkout during clean-install validation. An isolated GUI installation also displayed synthetic photos and listed all six test photos in the browser interface. Use the commands above to obtain current test counts and coverage percentages. Python CI requires 100% combined statement/branch coverage. JavaScript coverage requires 100% lines, branches and functions (Node.js 22); a regression fails the coverage command and CI job. Coverage is not a substitute for live hardware and browser testing.
 
 ## Project layout
 
@@ -154,9 +158,9 @@ application coverage.
 
 GitHub Actions (`.github/workflows/tests.yml`) and GitLab CI (`.gitlab-ci.yml`)
 run headless Python 3.13 tests with a 100% combined statement/branch coverage
-requirement, plus Node.js 22 tests and coverage in a separate job. GitLab's
+requirement, plus Node.js 22 tests with 100% line, branch and function coverage required in a separate job. GitLab's
 existing security scanning templates remain enabled. Reports are available as
-CI artifacts; no personal INI files or startup script are required.
+CI artifacts; no personal INI files or startup script are required. The JavaScript badge describes the enforced threshold, not a live measurement.
 
 ## License
 

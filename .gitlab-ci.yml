@@ -19,6 +19,7 @@ secret_detection:
   stage: secret-detection
 
 python-tests:
+  coverage: '/^TOTAL\s+.*\s+(\d+(?:\.\d+)?%)\s*$/'
   stage: test
   image: python:3.13-bookworm
   before_script:
