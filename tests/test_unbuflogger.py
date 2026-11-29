@@ -80,7 +80,12 @@ class LoggerTests(unittest.TestCase):
 
     def test_machine_info(self):
         logger = UnbufferedLogger(self.path)
-        with patch.object(implementation.psutil, 'cpu_freq', return_value=None):
+        with (
+            patch.object(implementation.psutil, 'cpu_freq',
+                         return_value=None),
+            patch.object(implementation.os.path, 'exists',
+                         return_value=False),
+        ):
             logger.machineInfo(3)
         self.assertIn('imFiles: #3', self.path.read_text())
 
