@@ -1,5 +1,7 @@
 # Picture Frame
 
+[![GitHub Actions](https://github.com/davidgmccall/picture-frame/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/davidgmccall/picture-frame/actions/workflows/tests.yml)
+
 [![GitLab pipeline](https://gitlab.com/davidgmccall-group/picture-frame/badges/main/pipeline.svg)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
 [![Python coverage](https://gitlab.com/davidgmccall-group/picture-frame/badges/main/coverage.svg?job=python-tests)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
 [![JavaScript coverage gate](https://img.shields.io/badge/JavaScript%20coverage%20gate-100%25-blue)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
