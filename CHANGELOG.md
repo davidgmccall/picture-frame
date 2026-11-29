@@ -23,6 +23,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the host environment, allowing the Python 100% coverage gate to pass on
   GitHub-hosted runners as well as in the local test environment.
 
+### Security
+
+- Updated the web server's locked `proxy-addr` dependency from 2.0.7 to
+  2.0.8 to address GHSA-jqcg-44mw-7w3h, retaining Express 4.22.3.
+- Raised the minimum supported `requests` version to 2.33.0 to address
+  PYSEC-2026-1872 and PYSEC-2026-2275.
+
 ## [1.0.0]
 
 Initial public release.
