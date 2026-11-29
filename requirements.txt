@@ -1,5 +1,5 @@
 # Core picture-frame runtime dependencies
 Pillow
 pytz
-requests
+requests>=2.33.0
 psutil
