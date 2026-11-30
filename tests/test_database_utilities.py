@@ -56,6 +56,14 @@ class DatabaseUtilityTests(unittest.TestCase):
             self.assertIn(db.HOSTNAME, push.call_args.args[0])
             self.assertEqual(db.logger.exception.call_count, 2)
 
+    def test_notification_token_configuration(self):
+        db = load_database(mock_exceptions=False)
+        for environment, expected in (({}, None), ({'PUSHOVER_DB_APP_TOKEN': ''}, None),
+                                      ({'PUSHOVER_DB_APP_TOKEN': 'test-app'}, 'test-app')):
+            with self.subTest(environment=environment), patch.dict('os.environ', environment, clear=True), patch.object(push_notifications, 'push_message') as push:
+                db.log_exception(OSError('test'))
+                self.assertEqual(push.call_args.kwargs, {'app_token': expected})
+
     def test_adapters(self):
         d = datetime.date(2025, 1, 2)
         dt = datetime.datetime(2025, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)

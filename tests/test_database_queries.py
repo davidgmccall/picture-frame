@@ -70,6 +70,22 @@ class DatabaseQueryTests(unittest.TestCase):
         db.assign_people([])
         self.assertEqual(self.ids(db.get_older_than(p, cutoff)), [1, 2])
 
+    def test_sql_metacharacters_remain_bound_values(self):
+        db, p = self.db, self.path
+        payload = "x') OR 1=1 --"
+        cutoff = datetime.datetime(2025, 3, 1)
+        db.assign_people([payload])
+        self.assertEqual(db.get_older_than(p, cutoff), [])
+        self.assertEqual(db.choose_older_than(p, cutoff, lambda _: self.fail('unexpected row')), (None, ''))
+        db.assign_people([])
+        self.assertEqual(db.get_this_day(p, cutoff, payload, 1), [])
+        row = db.get_by_id(p, 2)
+        for review in (False, True):
+            db.IN_REVIEW = review
+            self.assertEqual(db.get_num_displayed(p, (payload,)), db.get_num_displayed(p))
+            self.assertEqual(db.get_shown_index(p, row, (payload,)), db.get_shown_index(p, row))
+        self.assertEqual(db.fetchone(p, 'select count(*) from pictures')[0], 4)
+
     def test_selection_indexes_migrate_existing_database(self):
         import sqlite3
         cutoff = datetime.datetime(2025, 3, 1)

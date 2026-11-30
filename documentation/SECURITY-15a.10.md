@@ -1,0 +1,5 @@
+# Phase 15a.10 — SQL security review
+
+Reviewed seven B608 findings in picturesDB5.py. People names, dates, offsets and excluded paths are passed as SQLite parameters; generated placeholder lists contain only question marks and commas. Review/history conditions are fixed literals. The eligible-picture helper now accepts an anniversary flag rather than an arbitrary SQL fragment. The count and offset selection retain their shared parameter snapshot and transaction. History exclusions retain their original placement after the 99-row limit.
+
+Seven local B608 annotations document these reviewed constructions; no global exclusions. Added a disposable SQLite regression with SQL metacharacters in names, dates and excluded paths. 381 tests passed, 3219 statements and 880 branches, all covered, Python 3.13.5, simulated Pushover backend. Bandit unavailable; confirm annotations with normal scan and --ignore-nosec locally. No production database accessed. Phase 15a.9 scanner verification remains pending.

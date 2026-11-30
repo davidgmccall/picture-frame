@@ -168,9 +168,9 @@ class WorkerTests(unittest.TestCase):
             d.getNextImage()
             sleep.assert_not_called()
         d.root, d.webServerProcess, d.job = Mock(), None, 'job'
-        with patch.object(m.push_notifications, 'push_message', side_effect=ValueError('offline')), patch.object(m, 'writeToWebServer'), patch.object(m.os, 'system') as system:
-            self.assertTrue(d._stop_display('stop', command='fake'))
-            system.assert_called_once_with('fake')
+        with patch.object(m.push_notifications, 'push_message', side_effect=ValueError('offline')), patch.object(m, 'writeToWebServer'), patch.object(m.subprocess, 'run') as run:
+            self.assertTrue(d._stop_display('stop', command=('/fake',)))
+            run.assert_called_once_with(('/fake',), check=True)
             d.root.quit.assert_called_once()
             self.assertFalse(d._stop_display('again'))
         self.assertTrue(d.threadQuit)

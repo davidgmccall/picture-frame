@@ -43,6 +43,21 @@ class DisplayMethodTests(unittest.TestCase):
         d.resizeCurrentImage = Mock(side_effect=ValueError('bad size'))
         self.assertFalse(d.setImage(100, 100))
 
+    def test_canvas_cleanup_failures_are_logged(self):
+        d = self.d
+        image = Image.new('RGB', (100, 100))
+        d.addCurrentImage(image)
+        d.currentImages[-1]['canvasID'] = 1
+        d.addCurrentImage(image)
+        d.currentImages[-1]['canvasID'] = 2
+        d.canvas.delete.side_effect = RuntimeError('canvas unavailable')
+        d.cancelCollage()
+        self.assertEqual(len(d.currentImages), 1)
+        self.m.logger.debug.assert_any_call("Unable to remove collage canvas image")
+        d.cleanAddCurrentImage(image)
+        self.assertEqual(len(d.currentImages), 1)
+        self.m.logger.debug.assert_any_call("Unable to remove previous canvas image")
+
     def test_resize_reuses_matching_image(self):
         d = self.d
         image = Image.new('RGBA', (200, 100), 'red')

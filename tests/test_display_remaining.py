@@ -83,9 +83,11 @@ class DisplayRemainingTests(unittest.TestCase):
             d.restart()
             execute.assert_called_once_with(m.sys.executable, [m.sys.executable, m.os.path.abspath(m.__file__), '--nopushover', 'a/./b'])
         d.reboot()
-        self.assertIn('reboot', d._stop_display.call_args.kwargs['command'])
+        self.assertEqual(d._stop_display.call_args.kwargs['command'],
+                         ('/usr/bin/sudo', '/sbin/reboot', '--no-wall', 'now'))
         d.shutdown()
-        self.assertIn('shutdown', d._stop_display.call_args.kwargs['command'])
+        self.assertEqual(d._stop_display.call_args.kwargs['command'],
+                         ('/usr/bin/sudo', '/sbin/shutdown', '--no-wall', 'now'))
         d.editFrame = Mock()
         d.dateTimeFrame = Mock()
         d.editFrameWidth = 100

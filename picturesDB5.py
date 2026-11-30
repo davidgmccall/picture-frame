@@ -21,6 +21,7 @@ import tempfile
 from contextlib import closing, nullcontext
 import time
 from pictureframe.diagnostics import ExceptionReporter
+from pictureframe.log_paths import fallback_log_path
 
 from pictureframe.configuration import ConfigurationError, DATABASE_REQUIRED, load_config
 try:
@@ -93,7 +94,7 @@ def log_exception(e, additional=None, push_over=True):
     """Log an exception and optionally send a notification."""
     _exception_reporter.report(e, logger=logger, hostname=HOSTNAME,
                                filename=__file__, additional=additional,
-                               notify=push_over, app_token="ad3ffkebacbjz8s73dmw5cqq4jhc25")
+                               notify=push_over, app_token=os.environ.get("PUSHOVER_DB_APP_TOKEN") or None)
 
 
 class CursorWrapper:
@@ -520,7 +521,8 @@ def _bind_people(query, params, people):
     if people:
         placeholders = ",".join("?" for _ in people)
         clause = (
-            "and id in (select picture_id from people, person "
+            # Only generated question-mark placeholders enter the SQL text.
+            "and id in (select picture_id from people, person "  # nosec B608
             f"where person_id = person.id and name in ({placeholders}))"
         )
     return query.replace("{people}", clause), tuple(params) + people
@@ -531,18 +533,15 @@ def _people_query(fetch, path, query, params=()):
     return fetch(path, *_bind_people(query, params, PEOPLE))
 
 
-def _select_eligible_pictures(path, params, date_filter=""):
+def _select_eligible_pictures(path, params, *, anniversary=False):
     """Select visible pictures eligible for display, oldest shown first."""
+    date_filter = "and month == ? and day == ?" if anniversary else ""
     return _people_query(fetchall,
         path,
-        f"""select *
-                       from pictures
-                       where show = 1
-                         and ( lastShownTS < ? or lastShownTS is NULL )
-                         {date_filter}
-                         {{people}}
-                       order by lastShownTS asc,
-                                timestamp DESC;""",
+        # The date filter is selected from two fixed SQL fragments.
+        f"select * from pictures where show = 1 "  # nosec B608
+        f"and ( lastShownTS < ? or lastShownTS is NULL ) {date_filter} "
+        "{people} order by lastShownTS asc, timestamp DESC;",
         params,
     )
 
@@ -550,7 +549,7 @@ def _select_eligible_pictures(path, params, date_filter=""):
 def get_this_day(path, older, month, day):
     """Get picture info for this day"""
     return _select_eligible_pictures(
-        path, (older, month, day), "and month == ? and day == ?"
+        path, (older, month, day), anniversary=True
     )
 
 
@@ -566,11 +565,13 @@ def choose_older_than(path, older, choose_offset):
         clause, params = _bind_people(
             "where show = 1 and (lastShownTS < ? or lastShownTS is NULL) {people}",
             (older,), PEOPLE)
-        count = conn.fetchone(f"select count(*) from pictures {clause}", params)[0]
+        # Clause consists of fixed SQL and generated placeholders; values are bound.
+        count = conn.fetchone(f"select count(*) from pictures {clause}", params)[0]  # nosec B608
         if not count:
             return None, ""
         offset, name = choose_offset(count)
-        row = conn.fetchone(f"select * from pictures {clause} "
+        # Same fixed clause and parameter snapshot as the count query.
+        row = conn.fetchone(f"select * from pictures {clause} "  # nosec B608
                             "order by lastShownTS asc, timestamp DESC limit 1 offset ?",
                             params + (offset,))
         return row, name
@@ -621,7 +622,8 @@ def get_shown_index(path, row, unavailable=()):
     if unavailable:
         condition += " and path not in (" + ",".join("?" for _ in unavailable) + ")"
     index = _people_query(fetchone, path,
-        f"select count(*) from pictures where {condition} {{people}}", (value, *unavailable)
+        # Condition is fixed SQL plus generated placeholders.
+        f"select count(*) from pictures where {condition} {{people}}", (value, *unavailable)  # nosec B608
     )[0]
     return max(1, index)
 
@@ -646,9 +648,11 @@ def get_num_displayed(path, unavailable=()):
     if unavailable:
         clause = "path not in (" + ",".join("?" for _ in unavailable) + ")"
         if IN_REVIEW:
-            query = "select count(*) from pictures where show=0 and " + clause + " {people}"
+            # Exclusion clause contains only generated placeholders.
+            query = "select count(*) from pictures where show=0 and " + clause + " {people}"  # nosec B608
         else:
-            query = ("select count(*) from (select path from pictures where lastShownTS is not NULL "
+            # Exclusion clause contains only generated placeholders.
+            query = ("select count(*) from (select path from pictures where lastShownTS is not NULL "  # nosec B608
                      "{people} order by lastShownTS desc limit 99) where " + clause)
             # People parameters precede the outer exclusion parameters.
             sql, params = _bind_people(query, (), PEOPLE)
@@ -1089,7 +1093,7 @@ def main():
     scan_exts = settings["SCAN_EXTS"]
     trace = settings["TRACE"]
     if db_log_file and not os.path.exists(os.path.dirname(db_log_file)):
-        db_log_file = "/tmp/picturesDB.log"
+        db_log_file = fallback_log_path("picturesDB.log")
 
     scan_regexp_str = ""
     for ext in scan_exts:

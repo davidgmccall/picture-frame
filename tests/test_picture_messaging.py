@@ -13,7 +13,7 @@ class MessagingTests(unittest.TestCase):
     def send(self, tw=2, cs=1):
         self.tw.return_value.balance.fetch.return_value.balance = str(tw)
         self.cs.AccountApi.return_value.account_get.return_value = repr(dict(data=dict(balance=cs)))
-        return send_picture('cur.jpg', '123', 'title', logger=Mock(), imgbb_api_key='key', twilio_account_sid='sid', twilio_auth_token='token', twilio_msg_svc_id='svc', clicksend_username='user', clicksend_password='pass', imgbb_sdk=self.img, twilio_factory=self.tw, clicksend_sdk=self.cs)
+        return send_picture('cur.jpg', '123', 'title', logger=Mock(), **dict(zip(('imgbb_api_key', 'twilio_account_sid', 'twilio_auth_token', 'twilio_msg_svc_id', 'clicksend_username', 'clicksend_password'), ('key', 'sid', 'token', 'svc', 'user', 'pass'))), imgbb_sdk=self.img, twilio_factory=self.tw, clicksend_sdk=self.cs)
 
     def test_twilio(self):
         self.assertEqual(self.send(), '(T)')

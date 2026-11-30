@@ -1,5 +1,6 @@
 """Shared worker startup and cooperative display shutdown helpers."""
-from subprocess import TimeoutExpired
+# Used only to handle child-process timeout errors.
+from subprocess import TimeoutExpired  # nosec B404
 import threading
 import time
 

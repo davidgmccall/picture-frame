@@ -14,6 +14,8 @@ import re
 import signal
 import socket
 import sys
+# Required for fixed maintenance commands without a shell.
+import subprocess  # nosec B404
 import time
 import openweather as weather_service
 from pictureframe.picture_messaging import send_picture
@@ -33,6 +35,7 @@ from pictureframe import image_processing
 from pictureframe import image_transitions
 from pictureframe import gui_menus
 from pictureframe import application_lifecycle
+from pictureframe.log_paths import fallback_log_path
 
 
 pi_dir=os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","pi"))
@@ -115,7 +118,7 @@ CLICKSEND_USERNAME     = settings["CLICKSEND_USERNAME"]
 CLICKSEND_PASSWORD     = settings["CLICKSEND_PASSWORD"]
 
 if LOG_FILE and not os.path.exists(os.path.dirname(LOG_FILE)):
-    LOG_FILE = "/tmp/picture-frame.log"
+    LOG_FILE = fallback_log_path("picture-frame.log")
 
 if TEMP_FILE and not os.path.exists(TEMP_FILE):
     TEMP_FILE = None
@@ -535,7 +538,7 @@ class Display():
                     if info["canvasID"] != lastInfo["canvasID"]:
                         self.canvas.delete(info["canvasID"])
                 except Exception:
-                    pass
+                    logger.debug("Unable to remove collage canvas image")
             self.currentImages = [ lastInfo ]
 
     def createCanvasImages(self,x,y,w,h):
@@ -616,7 +619,7 @@ class Display():
             try:
                 self.canvas.delete(info["canvasID"])
             except Exception:
-                pass
+                logger.debug("Unable to remove previous canvas image")
         with self.varLock:
             self.showingThisDay = False
 
@@ -718,7 +721,8 @@ class Display():
         actions.append(lambda: application_lifecycle.terminate_server(self.webServerProcess))
         actions.append(lambda: push_notifications.push_message(message))
         if command:
-            actions.append(lambda: os.system(command))
+            # Internal callers supply fixed absolute reboot/shutdown arguments.
+            actions.append(lambda: subprocess.run(command, check=True))  # nosec B603
         for action in actions:
             try:
                 action()
@@ -735,7 +739,8 @@ class Display():
         argv = [sys.executable, os.path.abspath(__file__), *sys.argv[1:]]
         logger.info("____________restarting___________%s", argv)
         try:
-            os.execvp(sys.executable, argv)
+            # Replace this process with the current interpreter and entry point.
+            os.execvp(sys.executable, argv)  # nosec B606
         except OSError as e:
             # Workers have already stopped; do not leave a frozen GUI behind.
             logException(e)
@@ -746,11 +751,11 @@ class Display():
 
     def reboot(self, signum=0, frame=None):
         self._stop_display(f"{HOSTNAME} frame display rebooting",
-                           command="sudo /sbin/reboot --no-wall now")
+                           command=("/usr/bin/sudo", "/sbin/reboot", "--no-wall", "now"))
 
     def shutdown(self, signum=0, frame=None):
         self._stop_display(f"{HOSTNAME} frame display shutting down",
-                           command="sudo /sbin/shutdown --no-wall now")
+                           command=("/usr/bin/sudo", "/sbin/shutdown", "--no-wall", "now"))
 
     def toggleTimeDisplay(self):
         if not self.showTime:
@@ -1013,7 +1018,7 @@ class Display():
                 try:
                     push_notifications.push_message(f"{HOSTNAME} Too many errors trying to get weather information")
                 except Exception:
-                    pass
+                    logger.warning("Unable to send weather failure notification")
                 finally:
                     self.reboot()
             self.weatherRebootCount -= 1
@@ -1847,7 +1852,9 @@ def frameMain(argv=None,webServerProcess=None):
         if webServerProcess:
             logger.info("%s[%s] = '%s' (%s)",HOSTNAME,"WEBSERVERPID",
                         webServerProcess.pid,type(webServerProcess.pid))
-            os.system("sudo renice -n -10 "+str(webServerProcess.pid)+" 2>/dev/null")
+            # Fixed executables and a PID from the child process; no shell.
+            subprocess.run(("/usr/bin/sudo", "/usr/bin/renice", "-n", "-10",  # nosec B603
+                            str(webServerProcess.pid)), stderr=subprocess.DEVNULL, check=False)
 
         animate = True
         if any(re.match("^-*h(e(l(p)?)?)?.*$", arg) for arg in argv[1:]):

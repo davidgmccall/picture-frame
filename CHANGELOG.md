@@ -6,6 +6,23 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.2] - Pending release
+
+### Security and reliability
+- Make Pushover notifications optional and isolate backend failures and duplicate-limit exits from the display and database processes. Configure database notification application selection outside source code.
+- Replace shell-based power and priority commands with explicit subprocess arguments; resolve the Node executable and preserve all three communication pipes.
+- Retain certificate verification for network requests, restrict weather requests to fixed HTTPS endpoints, reject redirects and validate icon identifiers.
+- Use private user-specific fallback log storage rather than predictable shared temporary paths.
+- Restrict dynamic SQL fragments to reviewed fixed clauses and generated placeholders; retain SQLite parameter binding.
+- Improve exception diagnostics at canvas and notification boundaries and narrow output-stream error handling.
+- Record targeted Bandit reviews and exact historical Gitleaks exclusions for revoked credentials and synthetic fixtures. Existing Git history is preserved.
+
+### Tests
+- Add offline Pushover integration, credential configuration, log safety, SQL parameter binding, HTTP validation and real isolated Node subprocess regression tests.
+- Local verification: 385 Python tests and 21 JavaScript tests; 100% Python statement/branch and JavaScript line/branch/function coverage. No outstanding findings in the recorded normal security scans.
+
+See [detailed release notes](documentation/CHANGELOG.md).
+
 ## [1.0.1] - 2026-11-29
 
 ### Added
@@ -50,5 +67,5 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v1.0.0...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v1.0.1...main
 [1.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v1.0.0

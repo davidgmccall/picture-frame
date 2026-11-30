@@ -37,13 +37,15 @@ class StartupTests(unittest.TestCase):
             log = root / 'missing' / 'frame.log'
             temp = root / 'temperature'
             settings = {'LOG_FILE': str(log), 'TEMPERATURE_FILE': str(temp)}
-            m = load_display(settings=settings)
-            self.assertEqual(m.LOG_FILE, '/tmp/picture-frame.log')
+            with patch.dict('os.environ', {'XDG_STATE_HOME': str(root)}):
+                m = load_display(settings=settings)
+            self.assertEqual(m.LOG_FILE, str(root / 'picture-frame' / 'picture-frame.log'))
             self.assertIsNone(m.TEMP_FILE)
             m.LuxTemp.assert_called_once_with(None)
             log.parent.mkdir()
             temp.touch()
-            m = load_display(settings=settings)
+            with patch.dict('os.environ', {'XDG_STATE_HOME': str(root)}):
+                m = load_display(settings=settings)
             self.assertEqual(m.LOG_FILE, str(log))
             self.assertEqual(m.TEMP_FILE, str(temp))
             m.LuxTemp.assert_called_once_with(str(temp))
@@ -102,7 +104,7 @@ class StartupTests(unittest.TestCase):
         self.mock(m.push_notifications, 'configure')
         self.mock(m.push_notifications, 'push_message')
         self.mock(m.os, 'nice', return_value=0)
-        self.mock(m.os, 'system')
+        self.mock(m.subprocess, 'run')
         self.stack.enter_context(patch.dict(m.os.environ))
         self.mock(m.signal, 'signal')
         self.mock(m, 'UnbufferedLogger')
@@ -139,6 +141,9 @@ class StartupTests(unittest.TestCase):
         root.winfo_screenheight.assert_called_once_with()
         root.winfo_screenwidth.assert_called_once_with()
         self.assertIs(display.call_args.kwargs['webServerProcess'], server)
+        self.m.subprocess.run.assert_called_once_with(
+            ('/usr/bin/sudo', '/usr/bin/renice', '-n', '-10', '123'),
+            stderr=self.m.subprocess.DEVNULL, check=False)
         self.m.push_notifications.configure.assert_called_once_with(['--nopushover'])
         root.after.assert_called_once_with(1500, display.return_value.poll)
         root.mainloop.assert_called_once()

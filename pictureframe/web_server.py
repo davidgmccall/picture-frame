@@ -1,7 +1,9 @@
 """Transport helpers for the optional Node picture-frame web server."""
 import os
 import logging
-from subprocess import PIPE, Popen
+import shutil
+# Required for the optional local Node child process.
+from subprocess import PIPE, Popen  # nosec B404
 
 import requests
 
@@ -9,8 +11,13 @@ from .application_lifecycle import terminate_server
 
 
 def start_server(directory):
-    process = Popen(['node', 'frameweb.js'], stdin=PIPE, stdout=PIPE,
-                    stderr=PIPE, universal_newlines=True, bufsize=0, cwd=directory)
+    node = shutil.which('node')
+    if node is None:
+        raise FileNotFoundError('Node executable not found on PATH')
+    # Resolve the executable to an absolute path; PATH must be trusted.
+    # The script name is fixed and no shell is used.
+    process = Popen([os.path.abspath(node), 'frameweb.js'],  # nosec B603
+                    stdin=PIPE, stdout=PIPE, stderr=PIPE, universal_newlines=True, bufsize=0, cwd=directory)
     try:
         for stream in (process.stdout, process.stderr):
             os.set_blocking(stream.fileno(), False)
@@ -72,5 +79,5 @@ def read_message(stream):
 
 
 def server_healthy():
-    with requests.get('http://localhost:8000/', verify=False, timeout=5) as response:
+    with requests.get('http://localhost:8000/', timeout=5) as response:
         return response.status_code == 200

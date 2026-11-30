@@ -21,22 +21,39 @@ class WeatherTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             weather.parse_weather({})
 
-    @patch('openweather.client.urlopen')
-    def test_fetch(self, urlopen):
-        urlopen.return_value.__enter__.return_value.read.return_value = json.dumps(DATA).encode()
+    @patch('openweather.client.requests.get')
+    def test_fetch(self, get):
+        get.return_value.__enter__.return_value.status_code = 200
+        get.return_value.__enter__.return_value.content = json.dumps(DATA).encode()
         self.assertEqual(weather.fetch_weather(api_key='test+key', latitude=12.5, longitude=-45.6, units='metric').icon, '01d')
-        urlopen.assert_called_once()
-        url = urlsplit(urlopen.call_args.args[0])
+        get.assert_called_once()
+        url = urlsplit(get.call_args.args[0])
         self.assertEqual(url.scheme, 'https')
         self.assertEqual(parse_qs(url.query), {'lat': ['12.5'], 'lon': ['-45.6'],
                          'exclude': ['hourly,minutely'], 'units': ['metric'], 'appid': ['test+key']})
-        self.assertEqual(urlopen.call_args.kwargs, {'timeout': 10})
+        self.assertEqual(get.call_args.kwargs, {'timeout': 10, 'allow_redirects': False})
 
-    @patch('openweather.client.urlopen')
-    def test_icon(self, urlopen):
-        urlopen.return_value.__enter__.return_value.read.return_value = b'png'
+    @patch('openweather.client.requests.get')
+    def test_icon(self, get):
+        get.return_value.__enter__.return_value.status_code = 200
+        get.return_value.__enter__.return_value.content = b'png'
         self.assertEqual(weather.fetch_icon('01d'), b'png')
-        urlopen.assert_called_once_with(weather.ICON_URL + '01d.png', timeout=10)
+        get.assert_called_once_with(weather.ICON_URL + '01d.png', timeout=10, allow_redirects=False)
+
+    @patch('openweather.client.requests.get')
+    def test_invalid_icon(self, get):
+        for icon in ('../secret', '01d?x', 'https://example.org', '01x'):
+            with self.assertRaises(ValueError):
+                weather.fetch_icon(icon)
+        get.assert_not_called()
+
+    @patch('openweather.client.requests.get')
+    def test_redirects_rejected(self, get):
+        get.return_value.__enter__.return_value.status_code = 302
+        with self.assertRaises(ValueError):
+            weather.fetch_weather(api_key='test', latitude=0, longitude=0, units='metric')
+        with self.assertRaises(ValueError):
+            weather.fetch_icon('01d')
 
     def test_cache(self):
         with tempfile.TemporaryDirectory() as tmp:

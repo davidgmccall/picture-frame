@@ -87,6 +87,7 @@ class WeatherPollTests(unittest.TestCase):
                 if remaining >= 0:
                     d.reboot.assert_not_called()
             push.assert_called_once()
+            m.logger.warning.assert_any_call("Unable to send weather failure notification")
             d.reboot.assert_called_once()
         self.assertEqual(m.logException.call_count, 3)
         self.assertFalse(m.logException.call_args.kwargs["pushOver"])

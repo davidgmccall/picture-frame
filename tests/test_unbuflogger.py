@@ -69,6 +69,12 @@ class LoggerTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), 'hello')
         write_flush('ignored', Mock(side_effect=OSError))
 
+    def test_flush_propagates_unexpected_errors(self):
+        for error in (KeyboardInterrupt, SystemExit, TypeError):
+            with self.subTest(error=error), self.assertRaises(error):
+                write_flush('message', Mock(side_effect=error))
+        write_flush('closed', Mock(side_effect=ValueError))
+
     def test_stream_writes_independently(self):
         target = Mock()
         stream = StreamToLogger(target, logging.WARNING)

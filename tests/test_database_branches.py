@@ -10,6 +10,9 @@ class DatabaseBranchTests(unittest.TestCase):
     def setUp(self):
         self.db = load_database()
         self.root = temporary_root(self)
+        env = patch.dict("os.environ", {"XDG_STATE_HOME": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
         self.photos = self.root / 'photos'
         self.photos.mkdir()
         self.config = dict(ALSO_STDOUT=False, DB_LOG_FILE=str(self.root/'absent'/'db.log'), DB_LOAD_OLD_JSON=False, DEBUG=False, EXCLUDE_FILE='', FRAME_DB=str(self.root/'pictures.db'), FRAME_FILE='', IMPORT_DIR=None, LOCAL_DIR=str(self.photos)+'/', STARTEND=False, SCAN_EXTS=['.jpg'], TRACE=False)

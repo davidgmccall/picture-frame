@@ -6,6 +6,19 @@
 [![Python coverage](https://gitlab.com/davidgmccall-group/picture-frame/badges/main/coverage.svg?job=python-tests)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
 [![JavaScript coverage gate](https://img.shields.io/badge/JavaScript%20coverage%20gate-100%25-blue)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
 
+<!-- phase-15b.2-verification:start -->
+![Recorded Python tests](https://img.shields.io/badge/recorded%20Python%20tests-385%20passing-brightgreen)
+![Recorded Python coverage](https://img.shields.io/badge/recorded%20Python%20coverage-100%25-brightgreen)
+![Recorded JavaScript tests](https://img.shields.io/badge/recorded%20JavaScript%20tests-21%20passing-brightgreen)
+![Recorded JavaScript coverage](https://img.shields.io/badge/recorded%20JavaScript%20coverage-100%25-brightgreen)
+
+Latest recorded local verification (2026-11-30, Python 3.14.4): **385 Python tests passed**, 3,216 executable statements and 882 branches, all covered (100%). All 21 JavaScript tests passed with 100% line, branch and function coverage. These are recorded results, not live CI status. See the [changelog](documentation/CHANGELOG.md).
+<!-- phase-15b.2-verification:end -->
+
+<!-- phase-15b.3-release:start -->
+**Release candidate:** `v1.0.2` (not yet published). See [release preparation](documentation/RELEASE-15b.3.md).
+<!-- phase-15b.3-release:end -->
+
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
 
 ## Features
@@ -42,6 +55,8 @@ python -m pip check
 ```
 
 For a display-only installation, use `python -m pip install -r requirements.txt` instead; Exempi is only needed for metadata scanning. For optional MMS messaging, run `python -m pip install -r requirements-messaging.txt`. This includes a legacy ClickSend SDK fetched from Git. The optional Pushover and hardware modules are not bundled as required dependencies. For coverage and benchmarks, additionally install `python -m pip install -r requirements-dev.txt`. Python dependencies are not fully version-locked; use a tested environment for deployment.
+
+For optional notifications, obtain [Pushover v1.0.0](https://github.com/davidgmccall/pushover/releases/tag/v1.0.0), follow its credential setup instructions, and make its `pushover.py` and private `pushover_secrets.py` importable by the frame's Python interpreter (for example, by adding the Pushover checkout to `PYTHONPATH`). Do not copy private credentials into this repository. Notifications remain optional; backend failures do not terminate the frame, and duplicate suppression does not request process exit by default. Use `--nopushover` to disable notifications entirely. Database exception notifications use the backend default application unless `PUSHOVER_DB_APP_TOKEN` is set in the process environment to a configured application token or alias. Keep credentials outside Git.
 
 For the web interface, install Node.js and npm, then run:
 
@@ -167,3 +182,10 @@ CI artifacts; no personal INI files or startup script are required. The JavaScri
 ## License
 
 Picture Frame is distributed under the MIT License; see [LICENSE](LICENSE). Third-party dependencies remain subject to their respective licenses.
+
+### Fallback log storage
+
+If a configured log's parent directory is missing, the frame and database use
+`$XDG_STATE_HOME/picture-frame/` (default `~/.local/state/picture-frame/`).
+The directory is private to the running user. Existing configured log paths
+remain unchanged; old temporary logs are not automatically migrated.

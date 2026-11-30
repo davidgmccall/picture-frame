@@ -1,10 +1,11 @@
 """Weather retrieval and icon caching, independent of Tkinter."""
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from time import struct_time
-from urllib.request import urlopen
+import requests
 from urllib.parse import urlencode
 
 WEATHER_URL = 'https://api.openweathermap.org/data/3.0/onecall'
@@ -41,13 +42,21 @@ def fetch_weather(*, api_key, latitude, longitude, units):
     query = urlencode({'lat': latitude, 'lon': longitude,
                        'exclude': 'hourly,minutely', 'units': units,
                        'appid': api_key})
-    with urlopen(f'{WEATHER_URL}?{query}', timeout=10) as response:
-        return parse_weather(json.loads(response.read()))
+    with requests.get(f'{WEATHER_URL}?{query}', timeout=10, allow_redirects=False) as response:
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Unexpected weather response status")
+        return parse_weather(json.loads(response.content))
 
 
 def fetch_icon(icon):
-    with urlopen(ICON_URL + icon + ".png", timeout=10) as response:
-        return response.read()
+    if not re.fullmatch(r"[0-9]{2}[dn]", icon):
+        raise ValueError("Invalid weather icon identifier")
+    with requests.get(ICON_URL + icon + ".png", timeout=10, allow_redirects=False) as response:
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Unexpected icon response status")
+        return response.content
 
 
 def save_icon(path, png):

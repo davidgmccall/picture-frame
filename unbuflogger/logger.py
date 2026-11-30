@@ -31,8 +31,8 @@ def write_flush(args,w=sys.stdout.write):
     try:
         w(args)
         sys.stdout.flush()
-    except:
-        pass
+    except (OSError, ValueError):
+        return
 
 class AppFilter(logging.Filter):
     def filter(self, record):

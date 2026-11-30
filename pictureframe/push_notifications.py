@@ -1,8 +1,10 @@
 """Shared notification switch for the frame and picture database."""
 
 import importlib
+import logging
 
 _enabled = True
+_logger = logging.getLogger(__name__)
 
 
 def configure(args):
@@ -12,11 +14,21 @@ def configure(args):
 
 
 def push_message(*args, **kwargs):
-    """Forward notifications unchanged unless disabled."""
-    if _enabled:
-        try:
-            send = importlib.import_module('pushover').pushMessage
-        except (ImportError, OSError, AttributeError):
-            return None
+    """Send optional notifications without allowing backend failures to exit."""
+    if not _enabled:
+        return None
+    try:
+        send = importlib.import_module('pushover').pushMessage
+    except (ImportError, OSError, AttributeError):
+        return None
+    except (Exception, SystemExit):
+        _logger.warning('Unable to initialize Pushover notifications')
+        return None
+    # The fifth positional argument is exit_too_many_duplicates in v1.0.0.
+    if len(args) < 5:
+        kwargs.setdefault('exit_too_many_duplicates', False)
+    try:
         return send(*args, **kwargs)
-    return None
+    except (Exception, SystemExit):
+        _logger.warning('Unable to send Pushover notification')
+        return None

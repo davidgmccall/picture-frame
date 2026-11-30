@@ -87,12 +87,12 @@ class LifecycleTests(unittest.TestCase):
             application_lifecycle=calls, picturesDB5=calls,
             push_notifications=calls, START_WEBSERVER=True,
             writeToWebServer=calls.write, logException=report,
-            os=SimpleNamespace(system=calls.system)), 'Display')['_stop_display']
-        self.assertTrue(stop(display, 'quit', command='fake'))
+            subprocess=SimpleNamespace(run=calls.run)), 'Display')['_stop_display']
+        self.assertTrue(stop(display, 'quit', command=('/fake',)))
         self.assertEqual([c[0] for c in calls.mock_calls], [
             'stop_workers', 'cancel_poll', 'quit', 'join_workers',
             'join_import_workers', 'write', 'terminate_server',
-            'push_message', 'system'])
+            'push_message', 'run'])
         self.assertEqual(report.call_count, 2)
 
     def test_join_workers_bounded_and_cooperative(self):
