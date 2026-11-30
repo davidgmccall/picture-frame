@@ -56,7 +56,16 @@ python -m pip check
 
 For a display-only installation, use `python -m pip install -r requirements.txt` instead; Exempi is only needed for metadata scanning. For optional MMS messaging, run `python -m pip install -r requirements-messaging.txt`. This includes a legacy ClickSend SDK fetched from Git. The optional Pushover and hardware modules are not bundled as required dependencies. For coverage and benchmarks, additionally install `python -m pip install -r requirements-dev.txt`. Python dependencies are not fully version-locked; use a tested environment for deployment.
 
-For optional notifications, obtain [Pushover v1.0.0](https://github.com/davidgmccall/pushover/releases/tag/v1.0.0), follow its credential setup instructions, and make its `pushover.py` and private `pushover_secrets.py` importable by the frame's Python interpreter (for example, by adding the Pushover checkout to `PYTHONPATH`). Do not copy private credentials into this repository. Notifications remain optional; backend failures do not terminate the frame, and duplicate suppression does not request process exit by default. Use `--nopushover` to disable notifications entirely. Database exception notifications use the backend default application unless `PUSHOVER_DB_APP_TOKEN` is set in the process environment to a configured application token or alias. Keep credentials outside Git.
+For optional notifications, use the separately maintained [Pushover project](https://github.com/davidgmccall/pushover). Version 1.1.0 supports standard Python installation. Install a verified wheel from the project releases using the frame's Python interpreter, or install a reviewed checkout in editable mode:
+
+```bash
+python3 -m pip install /path/to/dgm_pushover-1.1.0-py3-none-any.whl
+# Alternative for development (use instead of the wheel):
+# python3 -m pip install -e /path/to/pushover
+export PUSHOVER_CONFIG_FILE="/absolute/private/path/pushover_secrets.py"
+```
+
+Set the configuration path in the actual launcher or service environment. Use only a trusted private Python configuration file; keep credentials outside Git. No custom `PYTHONPATH` or legacy `local-pushover.pth` file is needed. Notifications remain optional; backend failures do not terminate the frame, and duplicate suppression does not request process exit by default. Use `--nopushover` to disable notifications entirely. Database exception notifications use the backend default application unless `PUSHOVER_DB_APP_TOKEN` is set in the process environment to a configured application token or alias.
 
 For the web interface, install Node.js and npm, then run:
 
