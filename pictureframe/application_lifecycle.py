@@ -48,7 +48,10 @@ def cancel_poll(display):
 def join_workers(display, timeout=0.25):
     """Allow tracked workers a shared, bounded shutdown grace period."""
     deadline = time.monotonic() + timeout
+    stopped = True
     for name in ("imageThread", "exportThread", "webCheckThread"):
         worker = getattr(display, name, None)
         if isinstance(worker, threading.Thread) and worker is not threading.current_thread():
             worker.join(max(0, deadline - time.monotonic()))
+            stopped = not worker.is_alive() and stopped
+    return stopped

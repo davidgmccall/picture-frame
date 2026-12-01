@@ -85,11 +85,11 @@ class DatabaseProcessingTests(unittest.TestCase):
                 self.assertIn(worker, db._import_workers)
                 db.THREAD_QUIT = True
                 self.assertIsNone(db.update_import_dbs(str(self.root), ('pictures', '.db'), {}))
-                db.join_import_workers(timeout=0)
+                self.assertFalse(db.join_import_workers(timeout=0))
                 self.assertTrue(worker.is_alive())
             finally:
                 release.set()
-                db.join_import_workers(timeout=2)
+                self.assertTrue(db.join_import_workers(timeout=2))
             self.assertFalse(worker.is_alive())
             self.assertFalse(db._import_workers)
 

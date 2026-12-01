@@ -89,6 +89,21 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(d.imageThreadEvent.is_set())
         m.picturesDB5.join_import_workers.assert_called_once()
 
+    def test_restart_preserves_arguments_and_absolute_entry_point(self):
+        d, m = self.d, self.m
+        d._stop_display = Mock(return_value=True)
+        args = ['picture-frame.py', '--nopushover', '--no-auto-restart']
+        with patch.object(m.sys, 'argv', args), patch.object(m.os, 'execvp') as execute:
+            d.restart()
+        execute.assert_called_once_with(m.sys.executable, [m.sys.executable,
+            m.os.path.abspath(m.__file__), '--nopushover', '--no-auto-restart'])
+        d._stop_display.assert_called_once_with(
+            f'{m.HOSTNAME} frame display restarting', quit_gui=False)
+        d._stop_display.return_value = False
+        with patch.object(m.os, 'execvp') as execute:
+            d.restart()
+        execute.assert_not_called()
+
     def test_failed_restart_quits_gui(self):
         d, m = self.d, self.m
         d._stop_display = Mock(return_value=True)
@@ -100,6 +115,43 @@ class WorkerTests(unittest.TestCase):
         d.root.after_cancel.assert_called_once_with('job')
         d.root.quit.assert_called_once()
         self.assertIsNone(d.job)
+
+    def test_restart_aborts_if_cleanup_is_incomplete(self):
+        d, m = self.d, self.m
+        d.imageThreadEvent = threading.Event()
+        d.root, d.webServerProcess, d.job = Mock(), None, 'job'
+        for failure in (False, RuntimeError('cleanup failed')):
+            with self.subTest(failure=failure):
+                d.threadQuit = False
+                d.job = 'job'
+                d.root.reset_mock()
+                m.logger.reset_mock()
+                with patch.object(m.application_lifecycle, 'join_workers') as join, \
+                        patch.object(m.application_lifecycle, 'terminate_server') as terminate, \
+                        patch.object(m.push_notifications, 'push_message') as notify, \
+                        patch.object(m.os, 'execvp') as execute:
+                    if failure is False:
+                        join.return_value = False
+                    else:
+                        join.side_effect = failure
+                    d.restart()
+                    terminate.assert_called_once_with(None)
+                    execute.assert_not_called()
+                    notify.assert_called_once_with(f'{m.HOSTNAME} frame display restart cancelled: cleanup incomplete')
+                d.root.quit.assert_called_once_with()
+                d.root.after_cancel.assert_called_once_with('job')
+                m.logger.error.assert_called_once_with('Restart cancelled: worker or web server cleanup incomplete')
+
+    def test_restart_ignores_notification_failure_after_successful_cleanup(self):
+        d, m = self.d, self.m
+        d.imageThreadEvent = threading.Event()
+        d.root, d.webServerProcess, d.job = Mock(), None, 'job'
+        with patch.object(m.push_notifications, 'push_message', side_effect=RuntimeError('offline')), \
+                patch.object(m.os, 'execvp') as execute:
+            d.restart()
+        execute.assert_called_once()
+        d.root.quit.assert_not_called()
+        m.logException.assert_called_once()
 
     def test_poll_reschedules_and_stops(self):
         d, m = self.d, self.m

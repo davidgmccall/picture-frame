@@ -6,7 +6,22 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [1.0.2] - Pending release
+## [1.0.3] - Release candidate
+
+### Changed
+
+- Monitor selected Python, active frame INI and web sources independently of animation.
+- Coordinate settling across application, deployed web and editable dependency roots.
+- Validate changed files before restart; retain the pending batch on validation or scan failure.
+- Abort process replacement when worker joins or web-server termination fail; preserve manual restart and add `--no-auto-restart`.
+
+### Tests
+
+- 411 Python tests passed, 3,394 executable statements and 948 branches, with 100% coverage. All 21 JavaScript tests passed with 100% line, branch and function coverage. All Python tests ran without skips.
+- Combined security and dependency checks passed with the documented audit scope and exclusions.
+- Desktop live restart reported working; physical hardware verification remains separate.
+
+## [1.0.2] - 2026-11-30
 
 ### Security and reliability
 - Make Pushover notifications optional and isolate backend failures and duplicate-limit exits from the display and database processes. Configure database notification application selection outside source code.
@@ -67,5 +82,5 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v1.0.1...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v1.0.2...main
 [1.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v1.0.0

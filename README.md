@@ -7,16 +7,16 @@
 [![JavaScript coverage gate](https://img.shields.io/badge/JavaScript%20coverage%20gate-100%25-blue)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
 
 <!-- phase-15b.2-verification:start -->
-![Recorded Python tests](https://img.shields.io/badge/recorded%20Python%20tests-385%20passing-brightgreen)
+![Recorded Python tests](https://img.shields.io/badge/recorded%20Python%20tests-411%20passing-brightgreen)
 ![Recorded Python coverage](https://img.shields.io/badge/recorded%20Python%20coverage-100%25-brightgreen)
 ![Recorded JavaScript tests](https://img.shields.io/badge/recorded%20JavaScript%20tests-21%20passing-brightgreen)
 ![Recorded JavaScript coverage](https://img.shields.io/badge/recorded%20JavaScript%20coverage-100%25-brightgreen)
 
-Latest recorded local verification (2026-11-30, Python 3.14.4): **385 Python tests passed**, 3,216 executable statements and 882 branches, all covered (100%). All 21 JavaScript tests passed with 100% line, branch and function coverage. These are recorded results, not live CI status. See the [changelog](documentation/CHANGELOG.md).
+Latest recorded local verification (2026-11-30, Python 3.14.4): **411 Python tests passed (no skips)**, 3,394 executable statements and 948 branches, all covered (100%). All 21 JavaScript tests passed with 100% line, branch and function coverage. These are recorded results, not live CI status. See the [changelog](documentation/CHANGELOG.md).
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
-**Release candidate:** `v1.0.2` (not yet published). See [release preparation](documentation/RELEASE-15b.3.md).
+**Release candidate:** `v1.0.3`. See the [changelog](CHANGELOG.md).
 <!-- phase-15b.3-release:end -->
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
@@ -34,7 +34,7 @@ A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi syste
 ## Requirements
 
 - Linux with a graphical desktop and Python 3 with Tkinter.
-- Pillow, pytz, requests and psutil for the core application.
+- Pillow, pytz, requests, psutil and Source Monitor for the core application.
 - Python XMP Toolkit and the system Exempi library for photo scanning.
 - Node.js 22 recommended (18.2 or newer for the server) and npm for browser controls.
 - Optional hardware modules and service credentials for additional features.
@@ -119,6 +119,14 @@ python picturesDB5.py
 ```
 
 Run the scanner only against an available photo library: it removes catalog entries for missing files. Back up an existing database before scanning or importing. The portable `start-picture-frame.bash` launcher runs in the foreground, works from any working directory, and forwards arguments unchanged. It uses `python3` from PATH by default; override it with `PYTHON=/absolute/path/to/python ./start-picture-frame.bash --nopushover`. Activate your virtual environment first if applicable. Local deployment wrappers such as `picture-frame.bash` are not distributed.
+
+## Automatic source restart
+
+Source Monitor v1.0.0 is installed from the checksum-pinned wheel in `requirements.txt`. Automatic restart is enabled by default, even when playback is paused. The monitored sources include application Python, the active adjacent `picture-frame.ini`, and selected bundled and configured web server files. The scanner's separate `picturesDB5.ini`, photos, catalogs and generated output are not monitored.
+
+The application polls selected runtime sources every five seconds, independently of playback, and waits for ten seconds without newly observed changes before restarting. Editable local installations of Pushover and Source Monitor are included when identified through their installation metadata; ordinary wheel installations are not monitored. Tests, caches, private Pushover credentials and unrelated directories are excluded. A failed scan or invalid changed file defers restart until the batch passes preflight. Monitoring is metadata-based and validation does not guarantee successful imports or startup. Use `--no-auto-restart` to disable automatic source-triggered restarts; this does not disable normal scheduled or manual operations.
+
+Changed Python, configuration and selected web files are checked before restart (including Node syntax checks for changed JavaScript). The existing process stops workers and the web server before replacement, retaining the Python interpreter and original arguments. Incomplete worker/server cleanup aborts replacement and exits the display; relaunch it manually or through a service. Changing package manifests does not install npm dependencies. Manual web restart remains available with `--no-auto-restart`.
 
 ## Browser interface
 

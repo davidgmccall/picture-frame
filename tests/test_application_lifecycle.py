@@ -100,10 +100,10 @@ class LifecycleTests(unittest.TestCase):
         display = SimpleNamespace(imageThread=lifecycle.start_worker('blocked', release.wait),
                                   exportThread=threading.current_thread(), webCheckThread=None)
         try:
-            lifecycle.join_workers(display, timeout=0)
+            self.assertFalse(lifecycle.join_workers(display, timeout=0))
             self.assertTrue(display.imageThread.is_alive())
             release.set()
-            lifecycle.join_workers(display, timeout=1)
+            self.assertTrue(lifecycle.join_workers(display, timeout=1))
             self.assertFalse(display.imageThread.is_alive())
         finally:
             release.set()

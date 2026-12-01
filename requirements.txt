@@ -3,3 +3,5 @@ Pillow
 pytz
 requests>=2.33.0
 psutil
+# Released and audited standalone source monitor.
+dgm-source-monitor @ https://github.com/davidgmccall/source-monitor/releases/download/v1.0.0/dgm_source_monitor-1.0.0-py3-none-any.whl#sha256=e3cf19a5f3b2196e5cacc99b438bdcee3a8003b72b6dd08b6aa91bdebab30516

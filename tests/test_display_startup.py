@@ -110,6 +110,7 @@ class StartupTests(unittest.TestCase):
         self.mock(m, 'UnbufferedLogger')
         self.mock(m, 'picturesDB5')
         self.mock(m, 'Menu')
+        self.mock(m, 'SourceWatch', new_callable=MagicMock)
         self.mock(m.gui_menus, 'populate_and_bind')
         root = self.root()
         self.mock(m, 'Tk', return_value=root)
@@ -147,7 +148,25 @@ class StartupTests(unittest.TestCase):
         self.m.push_notifications.configure.assert_called_once_with(['--nopushover'])
         root.after.assert_called_once_with(1500, display.return_value.poll)
         root.mainloop.assert_called_once()
+        self.m.SourceWatch.assert_called_once_with(
+            root, str(Path(self.m.__file__).resolve().parent), self.m.logger,
+            web_dir=None, on_change=display.return_value.restart)
+        self.m.SourceWatch.return_value.__enter__.assert_called_once_with()
+        self.m.SourceWatch.return_value.__exit__.assert_called_once_with(None, None, None)
         display.return_value.startWorkers.assert_called_once_with()
+
+    def test_no_auto_restart_and_default_reset(self):
+        root, display = self.prepare_main()
+        self.m.frameMain(['picture-frame.py', '--no-auto-restart', '--nopushover'])
+        self.m.SourceWatch.assert_not_called()
+        root.mainloop.assert_called_once_with()
+        self.m.push_notifications.configure.assert_called_once_with(
+            ['--no-auto-restart', '--nopushover'])
+        # Manual restart remains available and a later invocation is enabled.
+        self.m.frameMain(['picture-frame.py'])
+        self.m.SourceWatch.assert_called_once()
+        self.assertIs(self.m.SourceWatch.call_args.kwargs['on_change'],
+                      display.return_value.restart)
 
     def test_default_argv(self):
         root, display = self.prepare_main()
@@ -186,6 +205,14 @@ class StartupTests(unittest.TestCase):
         report = self.mock(self.m, 'logException')
         self.m.frameMain(['picture-frame.py'])
         report.assert_called_once_with(error)
+        self.assertIs(self.m.SourceWatch.return_value.__exit__.call_args.args[1], error)
+
+    def test_active_web_directory_passed_to_monitor(self):
+        root, display = self.prepare_main()
+        self.m.START_WEBSERVER = True
+        self.m.WEB_DIR = '/deployment/web/'
+        self.m.frameMain(['picture-frame.py'])
+        self.assertEqual(self.m.SourceWatch.call_args.kwargs['web_dir'], self.m.WEB_DIR)
 
     def test_failure_after_display_creation_quits(self):
         root, display = self.prepare_main()

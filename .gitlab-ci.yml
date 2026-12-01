@@ -25,6 +25,8 @@ python-tests:
   before_script:
     - apt-get update && apt-get install -y tk-dev nodejs
     - python -m pip install -r requirements.txt -r requirements-dev.txt
+    - >-
+      python -I -c 'from importlib.metadata import version, requires; from source_monitor import SourceMonitor; assert version("dgm-source-monitor") == "1.0.0" and not requires("dgm-source-monitor"); print("Source Monitor 1.0.0 installed")'
   script:
     - python -m coverage run -m unittest discover -s tests -v
     - python -m coverage html

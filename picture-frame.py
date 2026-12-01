@@ -1,6 +1,7 @@
 #! /usr/bin/env python3
 
 import gc
+from contextlib import nullcontext
 import json
 from urllib.parse import parse_qs, urlsplit
 from io import BytesIO
@@ -35,6 +36,7 @@ from pictureframe import image_processing
 from pictureframe import image_transitions
 from pictureframe import gui_menus
 from pictureframe import application_lifecycle
+from pictureframe.source_watch import SourceWatch
 from pictureframe.log_paths import fallback_log_path
 
 
@@ -713,21 +715,35 @@ class Display():
         # Release local resources before potentially slow external notifications.
         actions = []
         if quit_gui:
-            actions.extend((lambda: application_lifecycle.cancel_poll(self), self.root.quit))
-        actions.append(lambda: application_lifecycle.join_workers(self))
-        actions.append(lambda: picturesDB5.join_import_workers())
+            actions.extend(((False, lambda: application_lifecycle.cancel_poll(self)),
+                            (False, self.root.quit)))
+        actions.append((True, lambda: application_lifecycle.join_workers(self)))
+        actions.append((True, lambda: picturesDB5.join_import_workers()))
         if START_WEBSERVER:
-            actions.append(lambda: writeToWebServer("shutdown\n"))
-        actions.append(lambda: application_lifecycle.terminate_server(self.webServerProcess))
-        actions.append(lambda: push_notifications.push_message(message))
+            actions.append((False, lambda: writeToWebServer("shutdown\n")))
+        actions.append((True, lambda: application_lifecycle.terminate_server(self.webServerProcess)))
+        actions.append((False, lambda: push_notifications.push_message(
+            message if quit_gui or not cleanup_failed else
+            f"{HOSTNAME} frame display restart cancelled: cleanup incomplete")))
         if command:
             # Internal callers supply fixed absolute reboot/shutdown arguments.
-            actions.append(lambda: subprocess.run(command, check=True))  # nosec B603
-        for action in actions:
+            actions.append((False, lambda: subprocess.run(command, check=True)))  # nosec B603
+        cleanup_failed = False
+        for critical, action in actions:
             try:
-                action()
+                if action() is False and critical:
+                    cleanup_failed = True
             except Exception as e:
+                if critical:
+                    cleanup_failed = True
                 logException(e)
+        if not quit_gui and cleanup_failed:
+            logger.error("Restart cancelled: worker or web server cleanup incomplete")
+            try:
+                application_lifecycle.cancel_poll(self)
+            finally:
+                self.root.quit()
+            return False
         return True
 
     def quit(self, signum=0, frame=None):
@@ -1858,7 +1874,7 @@ def frameMain(argv=None,webServerProcess=None):
 
         animate = True
         if any(re.match("^-*h(e(l(p)?)?)?.*$", arg) for arg in argv[1:]):
-            print("picture-frame.py [help] [--nopushover]")
+            print("picture-frame.py [help] [--nopushover] [--no-auto-restart]")
             sys.exit()
 
         root=Tk()
@@ -1893,7 +1909,12 @@ def frameMain(argv=None,webServerProcess=None):
         prog.job = root.after(1500,prog.poll)
 
         try:
-            root.mainloop()
+            watch = (nullcontext() if "--no-auto-restart" in argv[1:] else
+                     SourceWatch(root, os.path.dirname(os.path.abspath(__file__)),
+                                 logger, web_dir=WEB_DIR if START_WEBSERVER else None,
+                                 on_change=prog.restart))
+            with watch:
+                root.mainloop()
         except Exception as e:
             logException(e)
     except Exception as e:

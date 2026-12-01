@@ -462,9 +462,12 @@ def join_import_workers(timeout=0.25):
     deadline = time.monotonic() + timeout
     with _import_workers_lock:
         workers = tuple(_import_workers)
+    stopped = True
     for worker in workers:
         if worker is not threading.current_thread():
             worker.join(max(0, deadline - time.monotonic()))
+            stopped = not worker.is_alive() and stopped
+    return stopped
 
 
 def _fetch(path, query, params, method):
