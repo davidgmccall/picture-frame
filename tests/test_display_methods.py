@@ -58,6 +58,28 @@ class DisplayMethodTests(unittest.TestCase):
         self.assertEqual(len(d.currentImages), 1)
         self.m.logger.debug.assert_any_call("Unable to remove previous canvas image")
 
+    def test_animated_replacement_retains_only_visible_tk_images(self):
+        d = self.d
+        d.animate = True
+        with Image.new('RGB', (80, 100)) as portrait, Image.new('RGB', (100, 80)) as landscape:
+            d.cleanAddCurrentImage(portrait)
+            self.assertNotIn('_transition_outgoing', vars(d))
+            photo = object()
+            d.currentImages[-1].update(canvasID=2, canvas=photo)
+            d.cleanAddCurrentImage(landscape)
+            self.assertIs(d.currentImage(), landscape)
+            self.assertEqual(d._transition_outgoing[0], [(2, photo)])
+            d.canvas.delete.assert_not_called()
+
+            # A new collage starts with its normal slot rendering.
+            self.m.image_transitions.clear_outgoing(d)
+            d.canvas.delete.reset_mock()
+            d.currentImages[-1].update(canvasID=3, canvas=photo)
+            d.collage = dict(count=3, numImages=4, scale=.5)
+            d.cleanAddCurrentImage(portrait)
+            d.canvas.delete.assert_called_once_with(3)
+            self.assertNotIn('_transition_outgoing', vars(d))
+
     def test_canvas_cleanup_preserves_ids_and_continues_after_errors(self):
         d = self.d
         retained = {'canvasID': 2}

@@ -592,7 +592,9 @@ class Display():
         except Exception:
             self.currentImages = previous
             raise
-        self._removeCanvasImages(previous, "Unable to remove previous canvas image")
+        if not (self.animate and self.collage['count'] < 0
+                and image_transitions.retain_outgoing(self, previous)):
+            self._removeCanvasImages(previous, "Unable to remove previous canvas image")
         with self.varLock:
             self.showingThisDay = False
 
@@ -704,7 +706,8 @@ class Display():
     def _releaseDisplayResources(self, message, quit_gui):
         """Attempt every cleanup action and report critical failures."""
         # Release local resources before potentially slow external notifications.
-        actions = [(False, lambda: image_transitions.clear_prepared(self))]
+        actions = [(False, lambda: image_transitions.clear_prepared(self)),
+                   (False, lambda: image_transitions.clear_outgoing(self))]
         if quit_gui:
             actions.extend(((False, lambda: application_lifecycle.cancel_poll(self)),
                             (False, self.root.quit)))
@@ -791,9 +794,11 @@ class Display():
         height = float(sc.winfo_height()+self.paintCount)
 
         if width>10 and height>10 and self.haveCurrentImage():
+            image_transitions.cancel_push(self)
             self.createCanvasImages((width-self.paintCount)/2,
                                     (height-self.paintCount)/2,
                                     width, height)
+            image_transitions.clear_outgoing(self)
 
             if self.idToDelete is not None:
                 sc.delete(self.idToDelete)
@@ -1700,6 +1705,7 @@ class Display():
         self.animate=animate
         if not animate:
             image_transitions.clear_prepared(self)
+            image_transitions.cancel_push(self)
         self.writeToWebServer(f"b:running={animate}\n")
         self.getBrightness()
         if self.animationMenu is not None:

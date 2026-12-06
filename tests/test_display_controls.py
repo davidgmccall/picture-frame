@@ -84,6 +84,26 @@ class DisplayControlsTests(unittest.TestCase):
                 self.assertIsNone(d.textFrame)
                 self.assertIsNone(d.textLabel)
 
+    def test_manual_step_stops_push_before_paint_and_navigation(self):
+        d = self.d
+        d.animate = True
+        d.transitionId = 42
+        d._transition_push = (100, 80), 5, 100
+        d.getBrightness = Mock()
+        d._updateAnimationStatusPanels = Mock()
+        d._navigate = Mock()
+
+        def paint():
+            self.assertFalse(d.animate)
+            self.assertEqual((d.transitionId, d.idToDelete), (0, 42))
+            self.assertNotIn('_transition_push', vars(d))
+            d._navigate.assert_not_called()
+
+        d.paint = Mock(side_effect=paint)
+        d.next()
+        d.paint.assert_called_once_with()
+        d._navigate.assert_called_once_with('next')
+
     def test_animation_without_menu_preserves_transition_and_duration(self):
         m, d = self.m, self.d
         d.animate, d.animationMenu = True, None

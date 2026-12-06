@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import Mock, PropertyMock, patch
+from tkinter import TclError
+from unittest.mock import Mock, PropertyMock, call, patch
 from PIL import Image
 from pictureframe import image_transitions as animation
 
@@ -72,6 +73,62 @@ class AnimationTests(unittest.TestCase):
         self.run_transition()
         self.assertEqual(photo.call_args.args[0].size, (60, 40))
         self.assertEqual(self.display.transitionSC, 0)
+
+    def test_push_keeps_collage_slots_aligned_with_both_backdrops(self):
+        d = self.display
+        canvas = d.canvas
+        canvas.winfo_width.return_value = 101
+        canvas.create_image.return_value = 12
+        canvas.create_rectangle.return_value = 11
+        first, second = object(), object()
+        for kind, direction in ((animation.PUSH_LEFT, 1), (animation.PUSH_RIGHT, -1)):
+            with self.subTest(kind=kind):
+                canvas.reset_mock()
+                canvas.cget.return_value = 'white'
+                self.assertTrue(animation.retain_outgoing(d, [
+                    {'canvasID': 2, 'canvas': first},
+                    {'canvasID': 3, 'canvas': second},
+                    {'original': None},
+                ]))
+                canvas.cget.return_value = 'black'
+                with patch.object(animation.secrets, 'randbelow', return_value=kind) as choose, \
+                     patch.object(animation.ImageTk, 'PhotoImage') as photo:
+                    self.run_transition()
+                    choose.assert_called_once_with(19)
+                    photo.assert_called_once_with(d.currentResizedImage())
+                    canvas.create_image.assert_called_once_with(
+                        50.5 + direction * 101, 40, image=photo.return_value,
+                        anchor='center', tags=(animation._INCOMING,))
+                    self.assertEqual([c.kwargs['fill'] for c in canvas.create_rectangle.call_args_list],
+                                     ['white', 'black'])
+                    canvas.tag_lower.assert_called_once_with(11)
+                    self.assertEqual(canvas.addtag_withtag.call_args_list, [
+                        call(animation._OUTGOING, 2), call(animation._OUTGOING, 3)])
+                    for _ in range(10):
+                        self.run_transition()
+                    photo.assert_called_once()
+                offsets = canvas.move.call_args_list[::2]
+                self.assertEqual(sum(c.args[1] for c in offsets), -direction * 101)
+                self.assertEqual(canvas.move.call_args_list[1::2], [
+                    call(animation._INCOMING, c.args[1], 0) for c in offsets])
+                self.assertEqual((d.transitionId, d.idToDelete), (0, 12))
+                animation.clear_outgoing(d)
+                canvas.delete.assert_called_once_with(animation._BACKDROP, 2, 3)
+                self.assertNotIn('_transition_outgoing', vars(d))
+        self.log.assert_not_called()
+
+    def test_push_resize_interrupt_and_canvas_cleanup(self):
+        d = self.display
+        d.transitionId = 12
+        animation.retain_outgoing(d, [{'canvasID': 2, 'canvas': object()}])
+        d._transition_push = (101, 80), 10, 101
+        self.run_transition()
+        self.assertEqual((d.transitionId, d.idToDelete), (0, 12))
+        d.canvas.move.assert_not_called()
+        d.canvas.delete.side_effect = TclError('canvas destroyed')
+        animation.clear_outgoing(d)
+        self.assertNotIn('_transition_outgoing', vars(d))
+        self.log.assert_not_called()
 
     @patch('pictureframe.image_transitions.ImageTk.PhotoImage')
     def test_grow_progress_and_completion(self, photo):

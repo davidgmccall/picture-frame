@@ -1,9 +1,84 @@
 """Picture transition geometry and canvas rendering."""
 import secrets
 from contextlib import closing
+from tkinter import TclError
 from tkinter import CENTER, NW, N, NE, E, SE, S, SW, W
 from PIL import Image, ImageTk
 from .image_processing import close_temporary
+
+PUSH_LEFT, PUSH_RIGHT = 17, 18
+_OUTGOING = 'transition-outgoing'
+_INCOMING = 'transition-incoming'
+_BACKDROP = 'transition-backdrop'
+
+
+def retain_outgoing(display, images):
+    """Keep the visible Tk photos alive across replacement of the PIL sources."""
+    clear_outgoing(display)
+    items = [(info['canvasID'], info['canvas']) for info in images
+             if 'canvasID' in info and 'canvas' in info]
+    if items:
+        display._transition_outgoing = items, display.canvas.cget('background')
+    return bool(items)
+
+
+def clear_outgoing(display):
+    outgoing = vars(display).pop('_transition_outgoing', None)
+    vars(display).pop('_transition_push', None)
+    if outgoing is not None:
+        items, _ = outgoing
+        try:
+            display.canvas.delete(_BACKDROP, *(item for item, _ in items))
+        except TclError:
+            pass  # The canvas can already be gone during shutdown.
+
+
+def cancel_push(display):
+    """Let paint replace the interrupted incoming image and both backdrops."""
+    if vars(display).pop('_transition_push', None) is not None:
+        _finish_transition(display)
+
+
+def _finish_transition(display):
+    display.idToDelete = display.transitionId
+    display.transitionId = 0
+
+
+def _start_push(display, canvas, image, canvas_size, steps, direction):
+    width, height = canvas_size
+    items, background = display._transition_outgoing
+    distance = direction * width
+    old_background = canvas.create_rectangle(
+        0, 0, width, height, fill=background, width=0,
+        tags=(_OUTGOING, _BACKDROP))
+    canvas.tag_lower(old_background)
+    for item, _ in items:
+        canvas.addtag_withtag(_OUTGOING, item)
+    canvas.create_rectangle(
+        distance, 0, distance + width, height, fill=canvas.cget('background'),
+        width=0, tags=(_INCOMING, _BACKDROP))
+    display.transitionImage = _photo(image)
+    display.transitionId = canvas.create_image(
+        distance + width / 2, height / 2, image=display.transitionImage,
+        anchor=CENTER, tags=(_INCOMING,))
+    display._transition_push = canvas_size, steps, distance
+
+
+def _push_transition(display, canvas, canvas_size, steps):
+    initial_size, remaining, distance = display._transition_push
+    if canvas_size != initial_size:
+        cancel_push(display)
+        return
+    # Compute positions from the integer step count. Integer pixel movement
+    # keeps both backdrops adjacent, including on odd canvas widths.
+    remaining -= 1
+    offset = round(distance * remaining / steps) - round(distance * (remaining + 1) / steps)
+    canvas.move(_OUTGOING, offset, 0)
+    canvas.move(_INCOMING, offset, 0)
+    if remaining == 0:
+        cancel_push(display)
+    else:
+        display._transition_push = initial_size, remaining, distance
 
 
 def transition_geometry(kind, width, height, image_width, image_height, steps):
@@ -67,10 +142,15 @@ def _start_transition(display, canvas, image, canvas_size, image_size, steps,
     clear_prepared(display)
     width, height = canvas_size
     w, h = image_size
-    kind = secrets.randbelow(17)
+    kind = secrets.randbelow(19 if vars(display).get('_transition_outgoing') else 17)
+    display.animationDuration = max(1, int(view_duration * 50 / steps))
+    if kind in (PUSH_LEFT, PUSH_RIGHT):
+        _start_push(display, canvas, image, canvas_size, steps,
+                    1 if kind == PUSH_LEFT else -1)
+        return
+    clear_outgoing(display)
     (anchor, x, y, display.transitionSX, display.transitionSY,
      display.transitionSC) = transition_geometry(kind, width, height, w, h, steps)
-    display.animationDuration = max(1, int(view_duration * 50 / steps))
     size = None
     if display.transitionSC:
         dimensions = int(display.transitionSX), int(display.transitionSY)
@@ -121,12 +201,16 @@ def transition(self, *, steps, view_duration, log_exception):
         canvas_size = canvas.winfo_width(), canvas.winfo_height()
         if not self.haveCurrentImage():
             clear_prepared(self)
+            cancel_push(self)
+            clear_outgoing(self)
             return
         image = self.currentResizedImage()
         w, h = image.size
         if self.transitionId == 0:
             _start_transition(self, canvas, image, canvas_size, (w, h), steps,
                               view_duration)
+        elif '_transition_push' in vars(self):
+            _push_transition(self, canvas, canvas_size, steps)
         elif self.transitionSC:
             _grow_transition(self, canvas, image, canvas_size)
         else:
@@ -134,6 +218,7 @@ def transition(self, *, steps, view_duration, log_exception):
         canvas.update_idletasks()
     except Exception as e:
         clear_prepared(self)
+        clear_outgoing(self)
         self.idToDelete = self.transitionId
         self.transitionId = 0
         log_exception(e)

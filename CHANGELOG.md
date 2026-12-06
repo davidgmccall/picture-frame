@@ -6,6 +6,26 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Candidate for v2.1.0.
+
+### Added
+
+- Add left and right push transitions to the slideshow rotation. The outgoing
+  photo or collage moves offscreen while the incoming photo moves into place.
+  A manual step interrupts the push and displays the selected photo.
+
+### Verification
+
+- 556 application tests passed with 100% statement and branch coverage.
+- Real Tk tests on RasPad covered both directions, portrait-to-landscape
+  changes, four- and five-photo collages, and manual stepping during a push.
+- On the RasPad Pi 4 at 1280×800, the virtual-display benchmark measured
+  40–86% more rendering time and about 2–6 MiB more peak process memory for
+  pushes than for slides. The physical-screen trial confirmed both directions
+  and manual stepping worked.
+
+## [2.0.0] - 2026-12-06
+
 ### Breaking changes
 
 - Web commands require POST with `X-Frame-Command: 1`. Legacy GET commands
@@ -31,7 +51,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   JavaScript coverage gates on `1fa4313`. Live Python and npm audits reported
   zero findings. See the [Semgrep review](documentation/SEMGREP-REVIEW-2.0.0.md)
   for the separate static analysis results.
-- Raspberry Pi deployment and operation verification is pending.
+- Verified all tracked release files on `raspad`, `raspad5`, and `framepi5`.
+  Hands-on display and hardware checks passed on all three, including the web
+  controls on `framepi5`.
 
 ## [1.0.3] - Release candidate
 
@@ -109,5 +131,6 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v1.0.3...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.0.0...main
+[2.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.0.0
 [1.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v1.0.0

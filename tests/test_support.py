@@ -66,4 +66,5 @@ def make_display():
     display = module.Display.__new__(module.Display)
     display.webServerProcess = None
     display.varLock = threading.RLock()
+    display.animate = False
     return module, display
