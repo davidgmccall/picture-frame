@@ -130,6 +130,69 @@ class AnimationTests(unittest.TestCase):
         self.assertNotIn('_transition_outgoing', vars(d))
         self.log.assert_not_called()
 
+    def test_crossfade_blends_both_letterboxes_and_preserves_sources(self):
+        d = self.display
+        canvas = d.canvas
+        canvas.cget.side_effect = ['blue', 'green']
+        canvas.winfo_rgb.side_effect = [(0, 0, 65535), (0, 65535, 0)]
+        canvas.bbox.return_value = (30, 0, 70, 80)
+        canvas.create_image.return_value = 12
+        with Image.new('RGB', (40, 80), 'red') as portrait, \
+             Image.new('RGBA', (100, 40), (255, 255, 255, 128)) as landscape:
+            animation.retain_outgoing(d, [
+                {'canvasID': 2, 'canvas': object(), 'canvasSource': portrait},
+            ])
+            d.currentResizedImage.return_value = landscape
+            with patch.object(animation.secrets, 'randbelow', return_value=animation.CROSSFADE) as choose, \
+                 patch.object(animation.ImageTk, 'PhotoImage') as photo:
+                frames = []
+                photo.return_value.paste.side_effect = lambda frame: frames.append(
+                    (frame.getpixel((0, 0)), frame.getpixel((50, 40))))
+                animation.transition(d, steps=2, view_duration=30, log_exception=self.log)
+                choose.assert_called_once_with(20)
+                self.assertEqual(d.animationDuration, 500)
+                start, end, _, _ = d._transition_fade
+                self.assertEqual(start.getpixel((0, 0)), (0, 0, 255))
+                self.assertEqual(end.getpixel((50, 40)), (128, 255, 128))
+                for _ in range(2):
+                    animation.transition(d, steps=2, view_duration=30, log_exception=self.log)
+                self.assertEqual(frames, [
+                    ((0, 127, 127), (191, 127, 64)),
+                    ((0, 255, 0), (128, 255, 128)),
+                ])
+                self.assertEqual((d.transitionId, d.idToDelete), (0, 12))
+                self.assertNotIn('_transition_fade', vars(d))
+                for image in (start, end):
+                    with self.assertRaises(ValueError):
+                        image.getpixel((0, 0))
+                self.assertEqual(portrait.getpixel((0, 0)), (255, 0, 0))
+                self.assertEqual(landscape.getpixel((0, 0)), (255, 255, 255, 128))
+        self.log.assert_not_called()
+
+    def test_crossfade_caps_frames_and_releases_scenes_when_resized(self):
+        d = self.display
+        canvas = d.canvas
+        canvas.winfo_rgb.return_value = (0, 0, 0)
+        canvas.bbox.return_value = (0, 0, 60, 40)
+        canvas.create_image.return_value = 12
+        source = d.currentResizedImage()
+        animation.retain_outgoing(d, [
+            {'canvasID': 2, 'canvas': object(), 'canvasSource': source},
+        ])
+        with patch.object(animation.secrets, 'randbelow', return_value=animation.CROSSFADE), \
+             patch.object(animation.ImageTk, 'PhotoImage') as photo:
+            animation.transition(d, steps=200, view_duration=10, log_exception=self.log)
+            start, end, _, frames = d._transition_fade
+            self.assertEqual((frames, d.animationDuration), (24, 20))
+            canvas.winfo_width.return_value = 101
+            self.run_transition()
+            self.assertEqual((d.transitionId, d.idToDelete), (0, 12))
+            photo.return_value.paste.assert_not_called()
+            for image in (start, end):
+                with self.assertRaises(ValueError):
+                    image.getpixel((0, 0))
+        self.log.assert_not_called()
+
     @patch('pictureframe.image_transitions.ImageTk.PhotoImage')
     def test_grow_progress_and_completion(self, photo):
         d = self.display

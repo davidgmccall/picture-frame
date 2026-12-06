@@ -6,7 +6,28 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.1.0.
+Candidate for v2.2.0.
+
+### Added
+
+- Add a crossfade to the slideshow rotation for single-photo changes. The
+  photos and their backgrounds blend in place through up to 24 fade steps.
+  Portrait-to-landscape changes keep their framing. A manual step interrupts
+  the fade and displays the selected photo. Collages use the existing
+  transitions.
+
+### Verification
+
+- 559 application tests passed with 100% statement and branch coverage.
+- Real Tk tests on RasPad covered mixed orientations, letterboxing, odd canvas
+  dimensions and manual stepping. The physical-screen trial confirmed the
+  fade looked good, including portrait-to-landscape changes, and manual
+  stepping worked.
+- In eight virtual-display runs per case on the RasPad Pi 4 at 1280×800, the
+  crossfade took 1.41–1.43 seconds of median rendering work and peaked at
+  83–88 MiB of app RSS. The median slowest frame took 87–111 ms.
+
+## [2.1.0] - 2026-12-06
 
 ### Added
 
@@ -131,6 +152,7 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.0.0...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.1.0...main
+[2.1.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.1.0
 [2.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.0.0
 [1.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v1.0.0

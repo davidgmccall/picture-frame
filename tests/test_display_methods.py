@@ -80,6 +80,18 @@ class DisplayMethodTests(unittest.TestCase):
             d.canvas.delete.assert_called_once_with(3)
             self.assertNotIn('_transition_outgoing', vars(d))
 
+    def test_leaving_a_collage_keeps_pushes_eligible_without_crossfade(self):
+        d = self.d
+        d.animate = True
+        with Image.new('RGB', (80, 100)) as picture:
+            d.currentImages = [
+                {'canvasID': item, 'canvas': object(), 'canvasSource': picture}
+                for item in (2, 3)
+            ]
+            d.cleanAddCurrentImage(picture)
+            self.assertIn('_transition_outgoing', vars(d))
+            self.assertNotIn('_transition_fade_source', vars(d))
+
     def test_canvas_cleanup_preserves_ids_and_continues_after_errors(self):
         d = self.d
         retained = {'canvasID': 2}

@@ -794,7 +794,7 @@ class Display():
         height = float(sc.winfo_height()+self.paintCount)
 
         if width>10 and height>10 and self.haveCurrentImage():
-            image_transitions.cancel_push(self)
+            image_transitions.cancel_scene_transition(self)
             self.createCanvasImages((width-self.paintCount)/2,
                                     (height-self.paintCount)/2,
                                     width, height)
@@ -1705,7 +1705,7 @@ class Display():
         self.animate=animate
         if not animate:
             image_transitions.clear_prepared(self)
-            image_transitions.cancel_push(self)
+            image_transitions.cancel_scene_transition(self)
         self.writeToWebServer(f"b:running={animate}\n")
         self.getBrightness()
         if self.animationMenu is not None:
