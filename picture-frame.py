@@ -138,7 +138,7 @@ CLICKSEND_PASSWORD     = settings["CLICKSEND_PASSWORD"]
 
 LOG_FILE, TEMP_FILE = resolve_frame_paths(LOG_FILE, TEMP_FILE)
 
-from pictureframe.collage_state import NO_COLLAGE, TWO_PHOTO_SPLIT, advance_slot
+from pictureframe.collage_state import NO_COLLAGE, THREE_COLLAGE, advance_slot
 
 START_WEBSERVER    = (WEB_DIR and os.path.exists(WEB_DIR))
 
@@ -530,6 +530,9 @@ class Display():
             info["resized"] = resized
 
     _forceCollage = False
+    _threePhotoRequest = None
+    _threePhotoRows = None
+    _retryThreePhotoStart = False
 
     def setAllowCollage(self, allowed):
         """Control future automatic collages without interrupting the current one."""
@@ -540,11 +543,11 @@ class Display():
     def toggleCollage(self):
         self.setAllowCollage(not self.allowCollage)
 
-    def forceCollage(self, *, two_photo_split=False):
+    def forceCollage(self, *, layout=True):
         """Request a one-off collage, even when automatic collages are disabled."""
         self.cancelCollage()
         self.setAnimation(True)
-        self._forceCollage = TWO_PHOTO_SPLIT if two_photo_split else True
+        self._forceCollage = layout
         self.viewStartTS = 0
         logger.info("Collage requested manually")
 
@@ -552,6 +555,8 @@ class Display():
         image_transitions.clear_prepared(self)
         with self.varLock:
             self._forceCollage = False
+            self._threePhotoRequest = self._threePhotoRows = None
+            self._retryThreePhotoStart = False
             was_active = self.collage.get("count", -1) >= 0
             self.collage = NO_COLLAGE.copy()
         if was_active:
@@ -1154,16 +1159,30 @@ class Display():
         with self.varLock:
             previous_collage = self.collage.copy()
             previous_force = self._forceCollage
-            self.collage, self._forceCollage = advance_slot(
-                self.collage, self._forceCollage, self.allowCollage,
-                self.isShowingThisDay, secrets.randbelow, logger.info)
+            if self._retryThreePhotoStart:
+                self.collage = THREE_COLLAGE.copy()
+            else:
+                self.collage, self._forceCollage = advance_slot(
+                    self.collage, self._forceCollage, self.allowCollage,
+                    self.isShowingThisDay, secrets.randbelow, logger.info)
 
         if self.getNextImage() is False:
+            if self._threePhotoRows == []:
+                self.cancelCollage()
+                self.viewStartTS = time.time()
+                return False
             with self.varLock:
+                # The worker still owes us the first slot. Keep the same
+                # automatic choice while the display retries the load.
+                self._retryThreePhotoStart = (
+                    not previous_force and previous_collage['count'] < 0
+                    and self.collage == THREE_COLLAGE
+                )
                 self.collage = previous_collage
                 self._forceCollage = previous_force
             logger.info("Image unavailable; retrying without advancing collage")
             return False
+        self._retryThreePhotoStart = False
         return True
 
     @startEnd
@@ -1230,6 +1249,10 @@ class Display():
         if self.imageThreadEvent.is_set():
             return False
 
+        count = self.collage['count']
+        if self.collage['numImages'] == 3 and count >= 0:
+            return self._loadNextThreePhotoSlot(count)
+
         self.copyNextToCurrentData()
         self.imageThreadEvent.set()
 
@@ -1249,6 +1272,52 @@ class Display():
         loaded = self.showCurrentImage()
         self.paintCount = -2
         return loaded
+
+    def _loadNextThreePhotoSlot(self, count):
+        with self.varLock:
+            if self._threePhotoRows is None:
+                self._threePhotoRequest = (object(), count + 1)
+                self.imageThreadEvent.set()
+                return False
+            if not self._threePhotoRows:
+                return False
+            row = self._threePhotoRows[0]
+        self.setCurrentImageData(row, False)
+        self.update_last_shown_ts(datetime.now())
+        if not self.showCurrentImage():
+            with self.varLock:
+                self._threePhotoRows = None
+            return False
+        self.paintCount = -2
+        with self.varLock:
+            self._threePhotoRows.pop(0)
+            if count == 0:
+                self._threePhotoRows = None
+                self.imageThreadEvent.set()
+        return True
+
+    def _prepareThreePhotoRows(self, request, older):
+        unavailable = set(self._unavailablePaths())
+        rows = picturesDB5.get_older_than(FRAME_DB, older)
+
+        def orientation_for(row):
+            dimensions = (row['width'], row['height']) if 'width' in row.keys() else None
+            return photo_selection.displayed_orientation(
+                os.path.join(LOCAL_DIR, row['path']), row['rotation'], dimensions)
+
+        def eligible():
+            for row in rows:
+                if self._threePhotoRequest is not request or self.threadQuit:
+                    break
+                if row['path'] not in unavailable:
+                    yield row
+        chosen = photo_selection.choose_three_photo_rows(
+            eligible(), orientation_for, request[1], _worker_health.heartbeat)
+        with self.varLock:
+            if self._threePhotoRequest is request:
+                self._threePhotoRequest = None
+                self._threePhotoRows = chosen
+                self.imageThreadEvent.clear()
 
     def _selectAnniversaryImage(self, now, older):
         return photo_selection.select_anniversary(now, older, picturesDB5.get_this_day, FRAME_DB)
@@ -1284,6 +1353,12 @@ class Display():
             now = datetime.now()
             older = now - timedelta(hours=3)
             try:
+                with self.varLock:
+                    request = self._threePhotoRequest
+                if request is not None:
+                    self._prepareThreePhotoRows(request, older)
+                    retry_delay = 0.1
+                    continue
                 chosen, showingThisDay = self._chooseNextImage(now, older)
                 with self.varLock:
                     if self.threadQuit:

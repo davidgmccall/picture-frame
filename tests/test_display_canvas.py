@@ -95,6 +95,22 @@ class CanvasTests(unittest.TestCase):
                     call(-2, 25, 40, CENTER, clip=(50, 80)),
                 ])
 
+    def test_three_photo_layout_uses_left_then_top_right_then_bottom_right(self):
+        d = self.d
+        d._updateCanvasImage = Mock()
+        slots = [(25, 40, (50, 81)), (75, 20, (51, 40)), (75, 60, (51, 41))]
+        for count in (2, 1, 0):
+            with self.subTest(count=count):
+                d.collage = dict(count=count, numImages=3, scale=.5)
+                d.currentImages = [{} for _ in range(3 - count)]
+                d._updateCanvasImage.reset_mock()
+                d.createCanvasImages(50.5, 40.5, 120, 100)
+                visible = slots[:3 - count] if count == 0 else slots[2 - count:3 - count]
+                self.assertEqual(d._updateCanvasImage.call_args_list, [
+                    call(-index, x, y, CENTER, clip=clip)
+                    for index, (x, y, clip) in enumerate(reversed(visible), 1)
+                ])
+
     def test_split_photo_clipping_centers_pixels_and_reuses_matching_bounds(self):
         d, m = self.d, self.m
         for size, clip, expected, offset in (

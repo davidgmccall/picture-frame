@@ -19,6 +19,7 @@ import tempfile
 from contextlib import closing
 import time
 from pictureframe import photo_metadata, photo_queries, photo_scanner
+from pictureframe.image_processing import read_photo_dimensions
 from pictureframe.photo_scanner import find_files
 from pictureframe.photo_metadata import (
     person_name_rules as _person_name_rules,
@@ -153,6 +154,7 @@ class Connection:
             # Check the actual database on every open, including replaced files.
             if not self._schema_ready():
                 self._initialize_schema()
+                self._ensure_photo_dimension_columns()
 
             self._import_or_backup(import_db, copy_db)
 
@@ -182,11 +184,13 @@ class Connection:
 
     def _schema_ready(self):
         """Check required tables and indexes without opening a write transaction."""
-        return self.fetchone("""SELECT count(*) FROM sqlite_master WHERE
+        return self.fetchone("""SELECT (SELECT count(*) FROM sqlite_master WHERE
             (type = 'table' AND name IN ('pictures', 'grp_name', 'person', 'people', 'groups'))
             OR (type = 'index' AND tbl_name = 'pictures' AND name IN
                 ('pictures_anniversary_idx', 'pictures_eligible_idx', 'pictures_history_idx',
-                 'pictures_review_idx'))""")[0] == 9
+                 'pictures_review_idx'))) = 9
+            AND (SELECT count(*) FROM pragma_table_info('pictures')
+                 WHERE name IN ('width', 'height', 'dimensions_file_stamp')) = 3""")[0] == 1
 
     def _initialize_schema(self):
         """Create missing schema objects, including indexes on older databases."""
@@ -201,7 +205,10 @@ class Connection:
                            day integer,
                            rotation integer NOT NULL,
                            show BOOL NOT NULL,
-                           lastShownTS timestamp
+                           lastShownTS timestamp,
+                           width integer,
+                           height integer,
+                           dimensions_file_stamp text
                          ); """)
 
         self.execute("""CREATE TABLE IF NOT EXISTS
@@ -253,6 +260,19 @@ class Connection:
             ON pictures(lastShownTS) WHERE lastShownTS IS NOT NULL""")
         self.execute("""CREATE INDEX IF NOT EXISTS pictures_review_idx
             ON pictures(timestamp) WHERE show = 0""")
+
+    def _ensure_photo_dimension_columns(self):
+        """Upgrade older catalogs atomically, including concurrent first opens."""
+        self.conn.execute("BEGIN IMMEDIATE")
+        with self.conn:
+            columns = {row["name"] for row in self.fetchall("PRAGMA table_info(pictures)")}
+            for name, statement in (
+                ("width", "ALTER TABLE pictures ADD COLUMN width integer"),
+                ("height", "ALTER TABLE pictures ADD COLUMN height integer"),
+                ("dimensions_file_stamp", "ALTER TABLE pictures ADD COLUMN dimensions_file_stamp text"),
+            ):
+                if name not in columns:
+                    self.conn.execute(statement)
 
     def __enter__(self):
         return self
@@ -845,7 +865,60 @@ def _finish_scan(local_dir, scan_connection):
         logger.info(f"Ending #{number_pictures} pictures (after)")
         max_timestamp = condb.fetchone("select max(timestamp) from pictures;")[0]
         logger.info(f"Ending Max Picture Timestamp {max_timestamp}")
+        changed = _refresh_photo_dimensions(local_dir, condb)
+        logger.info("Refreshed dimensions for %s photos", changed)
 
+
+
+def _dimension_file_stamp(filename):
+    stat = os.stat(filename)
+    return f"{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size}"
+
+
+def _dimension_update(local_dir, row):
+    filename = os.path.join(local_dir, row["path"])
+    previous = row["dimensions_file_stamp"]
+    try:
+        stamp = _dimension_file_stamp(filename)
+        if stamp == previous and row["width"] and row["height"]:
+            return None
+        dimensions = read_photo_dimensions(filename)
+        if _dimension_file_stamp(filename) != stamp:
+            return None  # Replaced while reading. Retry on the next scan.
+    except OSError:
+        return None
+
+    if dimensions is None:
+        if row["width"] is None and row["height"] is None:
+            return None
+        # A replaced or damaged file should fall back to a header check.
+        dimensions, stamp = (None, None), None
+    return (*dimensions, stamp, row["id"], row["path"], previous)
+
+
+def _refresh_photo_dimensions(local_dir, condb, batch_size=128):
+    """Backfill and refresh headers in batches as part of the periodic scan."""
+    updated = 0
+    cursor = condb.fetchone("SELECT min(id) FROM pictures")[0]
+    while cursor is not None:
+        rows = condb.fetchall(
+            "SELECT id, path, width, height, dimensions_file_stamp FROM pictures "
+            "WHERE id >= ? ORDER BY id LIMIT ?", (cursor, batch_size),
+        )
+        if not rows:
+            break
+        updates = [update for row in rows if (update := _dimension_update(local_dir, row)) is not None]
+        if updates:
+            condb.commit(
+                "UPDATE pictures SET width=?, height=?, dimensions_file_stamp=? "
+                "WHERE id=? AND path=? AND dimensions_file_stamp IS ?",
+                updates, many=True,
+            )
+            updated += len(updates)
+        if len(rows) < batch_size or rows[-1]["id"] == 2**63 - 1:
+            break
+        cursor = rows[-1]["id"] + 1
+    return updated
 
 
 def main():

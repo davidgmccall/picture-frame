@@ -6,7 +6,34 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.4.1.
+Candidate for v2.5.0.
+
+### Added
+
+- **Animation → Force Collage: Three-Photo Layout** shows a large photo on
+  the left and two stacked on the right. It prefers a portrait on the left
+  and two landscapes on the right, based on their saved rotation. Other
+  eligible photos fill any remaining slots. All three photos slowly zoom
+  within their panels.
+- The catalog stores each photo's original width and height. The periodic
+  `picturesDB5.py` scan fills missing dimensions in batches and refreshes
+  them when files change. The collage reads image headers when stored
+  dimensions are unavailable.
+
+### Changed
+
+- Automatic collages now choose among the two-, three-, four-, and five-photo
+  layouts when **Allow Collage** is enabled.
+
+### Verification
+
+- All 580 application tests passed with 100% statement and branch coverage.
+- The RasPad physical-screen trial confirmed the three-photo layout and
+  automatic selection of both the two- and three-photo layouts. The backfill
+  recorded dimensions for 46,291 of 46,292 catalog entries, and SQLite's
+  integrity check passed.
+
+## [2.4.1] - 2026-12-06
 
 ### Changed
 
@@ -224,7 +251,8 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.4.0...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.4.1...main
+[2.4.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.4.1
 [2.4.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.4.0
 [2.3.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.3.1
 [2.3.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.3.0

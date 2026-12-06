@@ -1,7 +1,15 @@
 """Exercise automatic and manual collage selection without a GUI."""
-from pictureframe.collage_state import FOUR_COLLAGE, FIVE_COLLAGE, TWO_COLLAGE
+from pictureframe.collage_state import (
+    FIVE_COLLAGE, FOUR_COLLAGE, THREE_COLLAGE, THREE_PHOTO_LAYOUT, TWO_COLLAGE, TWO_PHOTO_SPLIT,
+)
 import unittest
 import threading
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from datetime import datetime
+
+from PIL import Image
+from pictureframe import photo_selection
 from unittest.mock import Mock, patch
 from test_support import make_display
 
@@ -46,12 +54,24 @@ class CollageSelectionTests(unittest.TestCase):
 
     def test_automatic_selection(self):
         d, m = self.d, self.m
-        for anniversary, draws, count in [(False, [3], -1), (False, [2, 4], 3), (True, [5], 4)]:
+        for anniversary, draws, count in [(False, [3], -1), (False, [2, 0], 3), (True, [1], 4), (False, [2, 2], 1), (True, [2], 1), (False, [2, 3], 2)]:
             with self.subTest(draws=draws), patch.object(d, 'allowCollage', True), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', side_effect=draws):
                 d.collage = m.NO_COLLAGE.copy()
                 d.isShowingThisDay.return_value = anniversary
                 d.stepAnimation()
                 self.assertEqual(d.collage['count'], count)
+
+    def test_automatic_three_photo_choice_is_reused_while_worker_prepares_rows(self):
+        d, m = self.d, self.m
+        d.allowCollage = True
+        d.getNextImage.side_effect = [False, True]
+        with patch.object(m.secrets, 'randbelow', side_effect=[0, 3]) as rand:
+            self.assertFalse(d._advanceCollage())
+            self.assertEqual(d.collage, m.NO_COLLAGE)
+            self.assertTrue(d._advanceCollage())
+            self.assertEqual(d.collage, THREE_COLLAGE)
+            self.assertEqual(rand.call_count, 2)
+            self.assertFalse(d._retryThreePhotoStart)
 
     def test_toggle_automatic_collages_during_playback(self):
         d, m = self.d, self.m
@@ -101,7 +121,7 @@ class CollageSelectionTests(unittest.TestCase):
     def test_force_two_photo_split_loads_exactly_two_slots_without_random_selection(self):
         d, m = self.d, self.m
         with patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow') as rand:
-            d.forceCollage(two_photo_split=True)
+            d.forceCollage(layout=TWO_PHOTO_SPLIT)
             self.assertTrue(d.stepAnimation())
             self.assertEqual(d.collage, TWO_COLLAGE)
             self.assertIsNot(d.collage, TWO_COLLAGE)
@@ -114,6 +134,126 @@ class CollageSelectionTests(unittest.TestCase):
             self.assertEqual(d.collage['count'], -1)
             d.transition.assert_called_once_with()
             rand.assert_not_called()
+
+    def test_force_three_photo_layout_loads_three_slots_when_automatic_is_off(self):
+        d, m = self.d, self.m
+        with patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow') as rand:
+            d.forceCollage(layout=THREE_PHOTO_LAYOUT)
+            for count, duration in ((2, 1), (1, 1), (0, 10)):
+                self.assertTrue(d.stepAnimation())
+                self.assertEqual(d.collage, dict(THREE_COLLAGE, count=count))
+                self.assertEqual(d.viewDuration, duration)
+            self.assertEqual(d.getNextImage.call_count, 3)
+            self.assertFalse(d.stepAnimation())
+            d.transition.assert_called_once_with()
+            rand.assert_not_called()
+
+    def test_three_photo_worker_respects_rotation_and_eligible_fallback(self):
+        d, m = self.d, self.m
+        d.threadQuit = False
+        with TemporaryDirectory() as tmp:
+            rows = []
+            for index, (size, rotation) in enumerate((
+                ((50, 80), 90), ((80, 50), -90), ((60, 60), 0), ((90, 40), 0),
+            )):
+                path = f'{index}.png'
+                with Image.new('RGB', size) as photo:
+                    photo.save(Path(tmp) / path)
+                rows.append(dict(id=index, path=path, rotation=rotation))
+            missing = dict(id=99, path="missing.png", rotation=0)
+            for inventory, expected in (([missing, *rows], [1, 0, 3]), (rows[:3], [1, 0, 2]),
+                                        (rows[:1], [0, 0, 0]), ([], [])):
+                with self.subTest(expected=expected), patch.object(m, 'LOCAL_DIR', tmp), patch.object(
+                    m.picturesDB5, 'get_older_than', return_value=inventory,
+                ):
+                    request = (object(), 3)
+                    d._threePhotoRequest = request
+                    d._prepareThreePhotoRows(request, datetime.now())
+                    self.assertIsNone(d._threePhotoRequest)
+                    self.assertEqual([row['id'] for row in d._threePhotoRows], expected)
+            self.assertIsNone(photo_selection.displayed_orientation(Path(tmp) / 'missing.png', 0))
+
+    def test_three_photo_worker_prefers_stored_dimensions_without_reading_headers(self):
+        d, m = self.d, self.m
+        d.threadQuit = False
+        inventory = [
+            dict(id=1, path='landscape.jpg', width=80, height=40, rotation=0),
+            dict(id=2, path='rotated.jpg', width=80, height=40, rotation=90),
+            dict(id=3, path='second.jpg', width=90, height=40, rotation=0),
+        ]
+        request = (object(), 3)
+        d._threePhotoRequest = request
+        with patch.object(m, 'LOCAL_DIR', '/photos'), patch.object(
+            m.picturesDB5, 'get_older_than', return_value=inventory,
+        ), patch.object(photo_selection, 'read_photo_dimensions') as read:
+            d._prepareThreePhotoRows(request, datetime.now())
+        self.assertEqual([row['id'] for row in d._threePhotoRows], [2, 1, 3])
+        read.assert_not_called()
+
+    def test_three_photo_slot_requests_then_consumes_a_worker_plan(self):
+        d = self.d
+        d.setCurrentImageData = Mock()
+        d.update_last_shown_ts = Mock()
+        d.showCurrentImage = Mock(return_value=True)
+        self.assertFalse(d._loadNextThreePhotoSlot(2))
+        self.assertEqual(d._threePhotoRequest[1], 3)
+        d._threePhotoRows = [dict(id=1), dict(id=2), dict(id=3)]
+        for count, ident in zip((2, 1, 0), (1, 2, 3)):
+            self.assertTrue(d._loadNextThreePhotoSlot(count))
+            d.setCurrentImageData.assert_called_with(dict(id=ident), False)
+        self.assertIsNone(d._threePhotoRows)
+        self.assertEqual(d.showCurrentImage.call_count, 3)
+
+    def test_three_photo_empty_plan_cancels_and_failed_load_retries(self):
+        d, m = self.d, self.m
+        d.threadQuit = False
+        d.imageThreadEvent.is_set.return_value = False
+        d.getNextImage = m.Display.getNextImage.__get__(d)
+        d.forceCollage(layout=THREE_PHOTO_LAYOUT)
+        d._threePhotoRows = []
+        self.assertFalse(d._advanceCollage())
+        self.assertEqual(d.collage, m.NO_COLLAGE)
+        self.assertFalse(d._forceCollage)
+
+        d.forceCollage(layout=THREE_PHOTO_LAYOUT)
+        d._threePhotoRows = [dict(id=1)]
+        d.setCurrentImageData = Mock()
+        d.update_last_shown_ts = Mock()
+        d.showCurrentImage = Mock(return_value=False)
+        self.assertFalse(d._advanceCollage())
+        self.assertIsNone(d._threePhotoRows)
+        self.assertEqual(d._forceCollage, THREE_PHOTO_LAYOUT)
+
+    def test_three_photo_worker_ignores_unavailable_rows_and_cancelled_requests(self):
+        d, m = self.d, self.m
+        d.threadQuit = False
+        request = (object(), 3)
+        d._threePhotoRequest = request
+        d._unavailablePaths = Mock(return_value=('unavailable.jpg',))
+        rows = [dict(path='unavailable.jpg'), dict(path='unused.jpg')]
+        def cancel_on_next_row():
+            yield rows[0]
+            d._threePhotoRequest = None
+            yield rows[1]
+        with patch.object(m.picturesDB5, 'get_older_than', return_value=cancel_on_next_row()), patch.object(
+            photo_selection, 'displayed_orientation',
+        ) as orientation:
+            d._prepareThreePhotoRows(request, datetime.now())
+        orientation.assert_not_called()
+        self.assertIsNone(d._threePhotoRows)
+        d.imageThreadEvent.clear.assert_not_called()
+
+    def test_selection_worker_processes_explicit_collage_request(self):
+        d = self.d
+        d.threadQuit = False
+        request = (object(), 3)
+        d._threePhotoRequest = request
+        def finish(current, _older):
+            self.assertIs(current, request)
+            d.threadQuit = True
+        d._prepareThreePhotoRows = Mock(side_effect=finish)
+        d.determineNextImage()
+        d._prepareThreePhotoRows.assert_called_once()
 
     def test_cancel_pending(self):
         d = self.d

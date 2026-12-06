@@ -47,6 +47,15 @@ class FailedImages:
             self.entries.popitem(last=False)
 
 
+def read_photo_dimensions(filename):
+    """Read raw pixel dimensions without decoding or rotating the image."""
+    try:
+        with Image.open(filename) as photo:
+            return photo.size
+    except (OSError, Image.DecompressionBombError):
+        return None
+
+
 def _open_decoded(filename):
     try:
         original = Image.open(filename)

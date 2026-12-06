@@ -16,15 +16,27 @@ def _split_side_by_side(sizes, width, height):
     return side_area >= stack_area
 
 
-def _split_geometry(x, y, images):
-    # Choose the layout and cell centers using the visible canvas.
-    width, height = int(2 * x), int(2 * y)
+def _cell(left, top, width, height):
+    return left + width // 2, top + height // 2, width, height
+
+
+def _split_cells(width, height, images):
     sizes = [info['original'].size for info in images[-2:]]
     if _split_side_by_side(sizes, width, height):
         half = width // 2
-        return half, height, ((half + half // 2, height // 2), (half // 2, height // 2))
+        return _cell(half, 0, half, height), _cell(0, 0, half, height)
     half = height // 2
-    return width, half, ((width // 2, half + half // 2), (width // 2, half // 2))
+    return _cell(0, half, width, half), _cell(0, 0, width, half)
+
+
+def _three_photo_cells(width, height):
+    left_width, top_height = width // 2, height // 2
+    right_width = width - left_width
+    return (
+        _cell(left_width, top_height, right_width, height - top_height),
+        _cell(left_width, 0, right_width, top_height),
+        _cell(0, 0, left_width, height),
+    )
 
 
 def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
@@ -36,22 +48,26 @@ def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
     lastIndex=-2
     if collage['count'] == 0:
         lastIndex=-collage['numImages']-1
-    split = collage['count'] >= 0 and collage['numImages'] == 2
-    if split:
-        cell_width, cell_height, centers = _split_geometry(x, y, images)
+    clipped = collage['count'] >= 0 and collage['numImages'] in (2, 3)
+    if clipped:
+        width, height = int(2 * x), int(2 * y)
+        if collage['numImages'] == 2:
+            cells = _split_cells(width, height, images)
+        else:
+            cells = _three_photo_cells(width, height)
         # Use the slideshow's paint progress, with room to grow inside each cell.
         growth = max(0, w - 2 * x) / max(1, 2 * min(x, y))
-        split_scale = 0.9 + growth
+        zoom_scale = 0.9 + growth
     for i in range(-1,lastIndex,-1):
         if abs(i) > len(images):
             continue
         anchor=CENTER
         if collage['count'] < 0:
             noErrors=resize(w,h,i)
-        elif split:
+        elif clipped:
             slot = collage['count'] - i - 1
-            xx, yy = centers[slot]
-            noErrors = resize(cell_width * split_scale, cell_height * split_scale, i)
+            xx, yy, cell_width, cell_height = cells[slot]
+            noErrors = resize(cell_width * zoom_scale, cell_height * zoom_scale, i)
         else:  # Active slots belong to the four- or five-image layout.
             scale = collage['scale']
             noErrors=resize(w*scale,h*scale,i)
@@ -66,7 +82,7 @@ def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
                 )[slot]
         if noErrors:
             try:
-                if split:
+                if clipped:
                     publish(i, xx, yy, anchor, clip=(cell_width, cell_height))
                 else:
                     publish(i, xx, yy, anchor)

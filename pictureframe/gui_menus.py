@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from tkinter import Menu, StringVar, BooleanVar
 
+from .collage_state import THREE_PHOTO_LAYOUT, TWO_PHOTO_SPLIT
+
 HELP_MENU_FONT = ("bold testament", 20)
 
 
@@ -38,7 +40,9 @@ def getAnimationMenu(self, menu, resetRestartTS):
         self.animationMenu.add_command(label="Force Collage", command=self.forceCollage)
         self.animationMenu.add_command(command=self.toggleCollage)
         self.animationMenu.add_command(label="Force Collage: Two-Photo Split",
-                                       command=lambda: self.forceCollage(two_photo_split=True))
+                                       command=lambda: self.forceCollage(layout=TWO_PHOTO_SPLIT))
+        self.animationMenu.add_command(label="Force Collage: Three-Photo Layout",
+                                       command=lambda: self.forceCollage(layout=THREE_PHOTO_LAYOUT))
         self.setAllowCollage(self.allowCollage)
         self.setViewDuration(self.viewDuration)
         self.setAnimation(self.animate)

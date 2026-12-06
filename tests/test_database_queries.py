@@ -15,7 +15,7 @@ class DatabaseQueryTests(unittest.TestCase):
         self.path = str(temporary_root(self) / 'pictures.db')
         with self.db.Connection(self.path, copy=False, import_db=False) as conn:
             for i, show, shown in [(1, 1, None), (2, 1, '2025-02-01 00:00:00'), (3, 0, '2025-02-02 00:00:00'), (4, 0, None)]:
-                conn.execute('insert into pictures values (?,?,?,?,?,?,?,?,?)', (i, str(i), f'2025-01-0{i} 00:00:00', 2025, 1, i, 0, show, shown))
+                conn.execute('insert into pictures (id,path,timestamp,year,month,day,rotation,show,lastShownTS) values (?,?,?,?,?,?,?,?,?)', (i, str(i), f'2025-01-0{i} 00:00:00', 2025, 1, i, 0, show, shown))
             conn.execute("insert into person values (1,'Alice')")
             conn.execute('insert into people(person_id,picture_id) values (1,2)')
             conn.execute("insert into grp_name values (1,'Family')")
@@ -45,8 +45,8 @@ class DatabaseQueryTests(unittest.TestCase):
         db, p = self.db, self.path
         cutoff = datetime.datetime(2025, 2, 1)
         with db.Connection(p, copy=False, import_db=False) as conn:
-            conn.execute("insert into pictures values (5,'5','2026-01-01 00:00:00',2026,1,1,0,1,NULL)")
-            conn.execute("insert into pictures values (6,'6','2024-01-01 00:00:00',2024,1,1,0,1,'2025-01-01 00:00:00')")
+            conn.execute("insert into pictures (id,path,timestamp,year,month,day,rotation,show,lastShownTS) values (5,'5','2026-01-01 00:00:00',2026,1,1,0,1,NULL)")
+            conn.execute("insert into pictures (id,path,timestamp,year,month,day,rotation,show,lastShownTS) values (6,'6','2024-01-01 00:00:00',2024,1,1,0,1,'2025-01-01 00:00:00')")
         self.assertEqual(self.ids(db.get_older_than(p, cutoff)), [5, 1, 6])
         self.assertEqual(self.ids(db.get_this_day(p, cutoff, 1, 1)), [5, 1, 6])
         self.assertEqual(db.get_this_day(p, cutoff, 1, 2), [])
@@ -131,7 +131,7 @@ class DatabaseQueryTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute('DROP INDEX pictures_anniversary_idx')
             conn.execute('DROP INDEX pictures_eligible_idx')
-            conn.execute("insert into pictures values (5,'5','2025-01-01 00:00:00',2025,1,1,0,1,NULL)")
+            conn.execute("insert into pictures (id,path,timestamp,year,month,day,rotation,show,lastShownTS) values (5,'5','2025-01-01 00:00:00',2025,1,1,0,1,NULL)")
             expected = [r[0] for r in conn.execute(
                 'SELECT id FROM pictures WHERE show=1 AND (lastShownTS < ? OR lastShownTS IS NULL) ORDER BY lastShownTS ASC,timestamp DESC', (cutoff,))]
         self.assertEqual(self.ids(self.db.get_older_than(self.path, cutoff)), expected)
@@ -159,6 +159,23 @@ class DatabaseQueryTests(unittest.TestCase):
         self.assertEqual(self.db.home(self.path, None)['id'], 3)
         self.db.IN_REVIEW = True
         self.assertEqual(self.db.home(self.path, None)['id'], 4)
+
+    def test_photo_dimension_migration_preserves_catalog_rows(self):
+        with closing(sqlite3.connect(self.path)) as raw, raw:
+            for statement in (
+                'ALTER TABLE pictures DROP COLUMN width',
+                'ALTER TABLE pictures DROP COLUMN height',
+                'ALTER TABLE pictures DROP COLUMN dimensions_file_stamp',
+            ):
+                raw.execute(statement)
+        with self.db.Connection(self.path, copy=False, import_db=False) as conn:
+            self.assertTrue(conn._schema_ready())
+            row = conn.fetchone('SELECT * FROM pictures WHERE id=2')
+            self.assertEqual(row['path'], '2')
+            self.assertEqual(row['lastShownTS'], datetime.datetime(2025, 2, 1))
+            self.assertIsNone(row['width'])
+            self.assertIsNone(row['height'])
+            self.assertEqual(conn.fetchone('SELECT name FROM person')[0], 'Alice')
 
     def test_existing_schema_skips_initialization(self):
         with patch.object(self.db.Connection, '_initialize_schema') as initialize:

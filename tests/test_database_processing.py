@@ -7,6 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
+from PIL import Image
 from test_support import load_database, temporary_root
 
 
@@ -205,12 +206,56 @@ class DatabaseProcessingTests(unittest.TestCase):
                          ['People', 'Zed', 'people'])
         self.assertEqual(db._scan_person_names({}, rules), [])
 
+    def test_dimension_backfill_batches_and_refreshes_replaced_files(self):
+        db = self.db
+        photos = self.root / 'photos'
+        photos.mkdir()
+        with db.Connection(self.root / 'sizes.db', copy=False, import_db=False) as conn:
+            for name, size in (('portrait.jpg', (44, 71)), ('landscape.jpg', (83, 49))):
+                with Image.new('RGB', size) as photo:
+                    photo.save(photos / name)
+                conn.execute('INSERT INTO pictures(path, rotation, show) VALUES (?,90,1)', (name,))
+            (photos / 'damaged.jpg').touch()
+            conn.execute("INSERT INTO pictures(path, rotation, show) VALUES ('damaged.jpg',0,1)")
+
+            self.assertEqual(db._refresh_photo_dimensions(photos, conn, batch_size=1), 2)
+            self.assertEqual([tuple(row) for row in conn.fetchall(
+                'SELECT width,height,rotation FROM pictures ORDER BY id')],
+                [(44, 71, 90), (83, 49, 90), (None, None, 0)])
+            with patch.object(db, 'read_photo_dimensions', wraps=db.read_photo_dimensions) as read:
+                self.assertEqual(db._refresh_photo_dimensions(photos, conn), 0)
+                read.assert_called_once_with(str(photos / 'damaged.jpg'))
+            with Image.new('RGB', (72, 43)) as photo:
+                photo.save(photos / 'portrait.jpg')
+            self.assertEqual(db._refresh_photo_dimensions(photos, conn), 1)
+            self.assertEqual(tuple(conn.fetchone('SELECT width,height FROM pictures WHERE id=1')), (72, 43))
+            (photos / 'portrait.jpg').write_bytes(b'invalid image')
+            self.assertEqual(db._refresh_photo_dimensions(photos, conn), 1)
+            self.assertEqual(tuple(conn.fetchone('SELECT width,height FROM pictures WHERE id=1')), (None, None))
+
+    def test_dimension_refresh_retries_files_that_change_during_read(self):
+        db = self.db
+        row = dict(id=1, path='photo.jpg', width=None, height=None, dimensions_file_stamp=None)
+        with patch.object(db, '_dimension_file_stamp', side_effect=('before', 'after')), patch.object(
+            db, 'read_photo_dimensions', return_value=(60, 40),
+        ):
+            self.assertIsNone(db._dimension_update(self.root, row))
+        self.assertIsNone(db._dimension_update(self.root, row))
+        with db.Connection(self.root / 'end.db', copy=False, import_db=False) as conn:
+            self.assertEqual(db._refresh_photo_dimensions(self.root, conn), 0)
+            (self.root / 'photo.jpg').touch()
+            conn.execute('INSERT INTO pictures(id,path,rotation,show) VALUES (?,?,0,1)',
+                         (2**63 - 1, 'photo.jpg'))
+            self.assertEqual(db._refresh_photo_dimensions(self.root, conn, batch_size=1), 0)
+
     def test_scanner(self):
         db = self.db
         photos = self.root / 'photos'
         photos.mkdir()
         for name in ('2025-01-02_03-04-05.jpg','metadata.jpg','fallback.jpg','skip.txt'):
             (photos / name).touch()
+        with Image.new('RGB', (91, 58)) as photo:
+            photo.save(photos / 'metadata.jpg')
         config = dict(ALSO_STDOUT=False, DB_LOG_FILE=str(self.root/'db.log'), DB_LOAD_OLD_JSON=True, DEBUG=False, EXCLUDE_FILE=str(self.root/'exclude'), FRAME_DB=str(self.root/'pictures.db'), FRAME_FILE=str(self.root/'old.json'), IMPORT_DIR=None, LOCAL_DIR=str(photos)+'/', STARTEND=False, SCAN_EXTS=['.jpg','.png'], TRACE=False)
         config['PERSON_NAME_RULES'] = [[' Example$', '', False]]
         Path(config['FRAME_FILE']).write_text(json.dumps({'doNotShow':{},'rotate':{'metadata.jpg':90}}))
@@ -225,6 +270,7 @@ class DatabaseProcessingTests(unittest.TestCase):
             rows = {r['path']:r for r in conn.fetchall('select * from pictures')}
             self.assertEqual(set(rows), {'2025-01-02_03-04-05.jpg','metadata.jpg','fallback.jpg'})
             self.assertEqual(rows['metadata.jpg']['rotation'],90)
+            self.assertEqual((rows['metadata.jpg']['width'], rows['metadata.jpg']['height']), (91, 58))
             self.assertEqual(rows['metadata.jpg']['timestamp'],datetime.datetime(2024,2,3,4,5,6))
             self.assertEqual(rows['fallback.jpg']['show'],0)
             self.assertEqual(rows['2025-01-02_03-04-05.jpg']['day'],2)
