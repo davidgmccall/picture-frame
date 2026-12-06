@@ -6,6 +6,33 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Web commands require POST with `X-Frame-Command: 1`. Legacy GET commands
+  return 405. Shutdown and reboot also require `X-Frame-Power: confirmed`.
+  The bundled browser interface sends the headers automatically. Update
+  external scripts using the [upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
+
+### Added and changed
+
+- Support optional HTTP Basic authentication, a bind address and a Host
+  allowlist for the web interface.
+- Update existing external web directories at startup with managed backups,
+  rollback and checks for conflicting files.
+- Add menu controls for automatic collages and the clock and weather pane.
+  Size the information pane to its contents and retry fullscreen startup when
+  the window manager has yet to confirm it.
+- Share locked dependency installation, audits and coverage verification
+  between GitHub Actions and GitLab CI.
+
+### Verification
+
+- Both providers passed the Phase 8c application, tooling, deployment and
+  JavaScript coverage gates on `1fa4313`. Live Python and npm audits reported
+  zero findings. See the [Semgrep review](documentation/SEMGREP-REVIEW-2.0.0.md)
+  for the separate static analysis results.
+- Raspberry Pi deployment and operation verification is pending.
+
 ## [1.0.3] - Release candidate
 
 ### Changed
@@ -82,5 +109,5 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v1.0.2...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v1.0.3...main
 [1.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v1.0.0

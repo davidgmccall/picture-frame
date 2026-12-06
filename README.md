@@ -7,16 +7,16 @@
 [![JavaScript coverage gate](https://img.shields.io/badge/JavaScript%20coverage%20gate-100%25-blue)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
 
 <!-- phase-15b.2-verification:start -->
-![Recorded Python tests](https://img.shields.io/badge/recorded%20Python%20tests-411%20passing-brightgreen)
+![Recorded Python tests](https://img.shields.io/badge/recorded%20Python%20tests-552%20passing-brightgreen)
 ![Recorded Python coverage](https://img.shields.io/badge/recorded%20Python%20coverage-100%25-brightgreen)
-![Recorded JavaScript tests](https://img.shields.io/badge/recorded%20JavaScript%20tests-21%20passing-brightgreen)
+![Recorded JavaScript tests](https://img.shields.io/badge/recorded%20JavaScript%20tests-27%20passing-brightgreen)
 ![Recorded JavaScript coverage](https://img.shields.io/badge/recorded%20JavaScript%20coverage-100%25-brightgreen)
 
-Latest recorded local verification (2026-12-06, Python 3.14.4, Phase 8b): **552 Python tests passed (no skips)**, 4,055 executable statements and 1,110 branches, all covered (100%). All 30 CI tooling tests and 20 independent deployment tests passed with 100% statement/branch coverage; all 27 JavaScript tests passed with 100% line, branch and function coverage. These are recorded results, not live CI status. See the [changelog](documentation/CHANGELOG.md).
+Recorded Phase 8c CI verification for `1fa4313` (2026-12-06, Python 3.13): **552 Python application tests passed with no skips**, with all 4,062 statements and 1,110 branches covered. All 30 CI tooling tests and 20 deployment tests passed with 100% statement and branch coverage. All 27 JavaScript tests passed with 100% line, branch and function coverage.
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
-**Release candidate:** `v1.0.3`. See the [changelog](CHANGELOG.md).
+**Release candidate:** `v2.0.0`. See the [changelog](CHANGELOG.md#unreleased), [upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x), and [Semgrep review](documentation/SEMGREP-REVIEW-2.0.0.md).
 <!-- phase-15b.3-release:end -->
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
