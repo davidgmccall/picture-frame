@@ -2,6 +2,7 @@
 import math
 import os
 from collections import OrderedDict
+from contextlib import closing
 from functools import lru_cache
 from PIL import Image, ImageEnhance
 
@@ -76,10 +77,14 @@ def resize_for_display(image, width, height):
     size = int(width), int(height)
     if min(size) <= 10 or image.size == size:
         return image
-    if image.mode == "RGBA" and image.getextrema()[3] == (255, 255):
-        with image.convert("RGB") as rgb:
-            with rgb.resize(size, Image.Resampling.BILINEAR) as resized:
-                return resized.convert("RGBA")
+    if image.mode == "RGBA":
+        # Only alpha determines whether the RGB resize is pixel-equivalent.
+        with closing(image.getchannel("A")) as alpha:
+            opaque = alpha.getextrema() == (255, 255)
+        if opaque:
+            with closing(image.convert("RGB")) as rgb:
+                with closing(rgb.resize(size, Image.Resampling.BILINEAR)) as resized:
+                    return resized.convert("RGBA")
     return image.resize(size, Image.Resampling.BILINEAR)
 
 
@@ -104,24 +109,56 @@ def _adjust_rgb(original, factor):
     return original.point(_brightness_table(factor))
 
 
+def _adjust_rgba(original, factor):
+    """Apply Pillow's RGB brightness rounding while preserving every alpha value."""
+    adjusted = original.point(_brightness_table(factor) + tuple(range(256)))
+    # Pillow Brightness blends from a new black image, with empty metadata.
+    adjusted.info.clear()
+    return adjusted
+
+
+def prepare_picture(original, brightness, on_error):
+    """Borrow a decoded image and return a detached RGBA picture."""
+    try:
+        factor = brightness()
+        if factor == 1 and original.mode in ("RGB", "RGBA", "L"):
+            adjusted = original
+        elif original.mode == "RGB" and "transparency" not in original.info:
+            adjusted = _adjust_rgb(original, factor)
+        elif original.mode == "RGBA" and 0 <= factor <= 2:
+            # point() already returns a detached RGBA image; transfer ownership.
+            return _adjust_rgba(original, factor)
+        else:
+            adjusted = ImageEnhance.Brightness(original).enhance(factor)
+    except Exception as exc:
+        on_error(exc)
+        adjusted = original
+    try:
+        return adjusted.convert('RGBA')
+    finally:
+        close_temporary(adjusted, original)
+
+
 def load_picture(filename, brightness, on_error):
     """Load a detached RGBA image, retaining the brightness fallback."""
-    with _open_decoded(filename) as original:
-        try:
-            factor = brightness()
-            if factor == 1 and original.mode in ("RGB", "RGBA", "L"):
-                adjusted = original
-            elif original.mode == "RGB" and "transparency" not in original.info:
-                adjusted = _adjust_rgb(original, factor)
-            else:
-                adjusted = ImageEnhance.Brightness(original).enhance(factor)
-        except Exception as exc:
-            on_error(exc)
-            adjusted = original
-        try:
-            return adjusted.convert('RGBA')
-        finally:
-            close_temporary(adjusted, original)
+    with closing(_open_decoded(filename)) as original:
+        return prepare_picture(original, brightness, on_error)
+
+
+def _resize_web_thumbnail(image, size):
+    """Avoid premultiplied-alpha resizing when every pixel is opaque."""
+    # A transparency key can be interpreted during RGB -> RGBA conversion,
+    # even on an RGBA image. Keep Pillow's original path in that case.
+    if image.mode == "RGBA" and "transparency" not in image.info:
+        with closing(image.getchannel("A")) as alpha:
+            opaque = alpha.getextrema() == (255, 255)
+        if opaque:
+            with closing(image.convert("RGB")) as rgb:
+                # Pillow's RGBA resize does not forward reducing_gap through
+                # its premultiplied-alpha path. Match that sampling here.
+                with closing(rgb.resize(size, Image.Resampling.BICUBIC)) as resized:
+                    return resized.convert("RGBA")
+    return image.resize(size, Image.Resampling.BICUBIC, reducing_gap=2.0)
 
 
 def save_web_picture(image, filename, thumbnail):
@@ -136,11 +173,11 @@ def save_web_picture(image, filename, thumbnail):
             n = 600 / aspect
             size = (600, max(1, min(math.floor(n), math.ceil(n),
                                    key=lambda y: abs(aspect - 600 / y) if y else 0)))
-        output = image.resize(size, Image.Resampling.BICUBIC, reducing_gap=2.0)
+        output = _resize_web_thumbnail(image, size)
     else:
         output = image
     try:
-        output.save(filename, 'PNG', quality=55, exif='')
+        output.save(filename, 'PNG', compress_level=1, exif='')
         return output.size
     finally:
         close_temporary(output, image)

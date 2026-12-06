@@ -26,11 +26,18 @@ class ExceptionReporter:
         detail = '' if additional is None else f':{additional}'
         message = f'{hostname}:{filename}{detail}:' + ''.join(traceback.format_exception(error))
         now = time.monotonic()
-        if self.repeat_interval:
-            while self.notifications and now - next(iter(self.notifications.values())) >= self.repeat_interval:
-                self.notifications.popitem(last=False)
-            if message in self.notifications or len(self.notifications) >= self.NOTIFICATION_LIMIT:
-                return
+        if not self._notification_allowed(message, now):
+            return
+        self._send_notification(message, now, error, logger, notification_options)
+
+    def _notification_allowed(self, message, now):
+        if not self.repeat_interval:
+            return True
+        while self.notifications and now - next(iter(self.notifications.values())) >= self.repeat_interval:
+            self.notifications.popitem(last=False)
+        return message not in self.notifications and len(self.notifications) < self.NOTIFICATION_LIMIT
+
+    def _send_notification(self, message, now, error, logger, notification_options):
         try:
             push_notifications.push_message(message, **notification_options)
         except Exception:
@@ -53,6 +60,14 @@ def log_config_value(logger, hostname, key, value):
     )
     shown = '<redacted>' if any(part in key for part in sensitive) else value
     logger.info("%s[%s] = '%s' (%s)", hostname, key, shown, type(value))
+
+
+def publish_startup_settings(settings, environ, logger, hostname):
+    """Log redacted diagnostics and publish each setting in sorted order."""
+    for key in sorted(settings):
+        value = settings[key]
+        log_config_value(logger, hostname, key, value)
+        environ[key.upper()] = str(value)
 
 
 class RuntimeHealthMonitor:

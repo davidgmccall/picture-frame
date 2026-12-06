@@ -1,7 +1,11 @@
 """Deterministic worker and callback tests without real threads or GUI."""
 import unittest
 import threading
-from unittest.mock import Mock, patch
+import io
+import os
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 from test_support import make_display
 
 
@@ -11,6 +15,63 @@ class WorkerTests(unittest.TestCase):
         self.d.workerStopEvent = threading.Event()
         self.d.threadQuit = False
         self.m.picturesDB5 = Mock(is_in_review=Mock(return_value=False))
+
+    def test_independent_display_pipe_ownership(self):
+        m, first = self.m, self.d
+        second = m.Display.__new__(m.Display)
+        second.threadQuit = False
+        with ExitStack() as stack:
+            def pipe():
+                read_fd, write_fd = os.pipe()
+                reader = stack.enter_context(os.fdopen(read_fd, 'rb', buffering=0))
+                writer = stack.enter_context(io.TextIOWrapper(
+                    os.fdopen(write_fd, 'wb', buffering=0), encoding='utf-8', write_through=True))
+                os.set_blocking(read_fd, False)
+                return reader, writer
+
+            def attach(display):
+                outgoing, stdin = pipe()
+                stdout, commands = pipe()
+                stderr, errors = pipe()
+                display.webServerProcess = SimpleNamespace(stdin=stdin, stdout=stdout, stderr=stderr)
+                display.webServerProcessRestartCount = 3
+                display._dispatchWebCommand = Mock()
+                return outgoing, commands, errors
+
+            out_a, cmd_a, err_a = attach(first)
+            out_b, cmd_b, err_b = attach(second)
+            self.assertTrue(first.writeToWebServer('first\n'))
+            self.assertTrue(second.writeToWebServer('second\n'))
+            self.assertEqual(m.web_server.read_message(out_a), 'first')
+            self.assertEqual(m.web_server.read_message(out_b), 'second')
+            self.assertIsNone(m.web_server.read_message(out_a))
+            self.assertIsNone(m.web_server.read_message(out_b))
+            cmd_a.write('a\t/ne')
+            cmd_b.write('b\t/previous\n')
+            err_a.write('first error\n')
+            err_b.write('second error\n')
+            first.processQueue()
+            first._dispatchWebCommand.assert_not_called()
+            self.assertEqual(first.webServerProcessRestartCount, 3)
+            second._dispatchWebCommand.assert_not_called()
+            m.logger.error.assert_called_once_with('first error')
+            second.processQueue()
+            second._dispatchWebCommand.assert_called_once_with('/previous')
+            self.assertEqual(second.webServerProcessRestartCount, 0)
+            cmd_a.write('xt\n')
+            first.processQueue()
+            first._dispatchWebCommand.assert_called_once_with('/next')
+            self.assertEqual(first.webServerProcessRestartCount, 0)
+            m.logger.error.assert_any_call('second error')
+            out_a.close()
+            self.assertFalse(first.writeToWebServer('broken\n'))
+            self.assertTrue(second.writeToWebServer('still live\n'))
+            self.assertEqual(m.web_server.read_message(out_b), 'still live')
+            first.webServerProcess = None
+            self.assertFalse(first.writeToWebServer('detached\n'))
+            first.processQueue()
+            first._dispatchWebCommand.assert_called_once_with('/next')
+            m.logException.assert_not_called()
 
     def test_queue_dispatch(self):
         d, m = self.d, self.m
@@ -92,11 +153,11 @@ class WorkerTests(unittest.TestCase):
     def test_restart_preserves_arguments_and_absolute_entry_point(self):
         d, m = self.d, self.m
         d._stop_display = Mock(return_value=True)
-        args = ['picture-frame.py', '--nopushover', '--no-auto-restart']
+        args = ['picture-frame.py', '--nopushover', '--no-auto-restart', '--no-deploy']
         with patch.object(m.sys, 'argv', args), patch.object(m.os, 'execvp') as execute:
             d.restart()
         execute.assert_called_once_with(m.sys.executable, [m.sys.executable,
-            m.os.path.abspath(m.__file__), '--nopushover', '--no-auto-restart'])
+            m.os.path.abspath(m.__file__), '--nopushover', '--no-auto-restart', '--no-deploy'])
         d._stop_display.assert_called_once_with(
             f'{m.HOSTNAME} frame display restarting', quit_gui=False)
         d._stop_display.return_value = False
@@ -193,6 +254,38 @@ class WorkerTests(unittest.TestCase):
         d.redraw.assert_not_called()
         d.root.after.assert_not_called()
 
+    def test_poll_update_order_and_gui_shutdown(self):
+        d, m = self.d, self.m
+        d.job, d.animationDuration, d.animate = 'old', 20, True
+        d.imageNameFrame, d.imageNameLabel = True, object()
+        d.imageThreadEvent = Mock()
+        d.imageThreadEvent.is_set.return_value = True
+        d.imageThread = object()
+        d.getCurrentImageText = Mock(return_value='photo')
+        trace = Mock()
+        d.root = trace.root
+        d._drainGuiRequests = trace.gui
+        d.processQueue = trace.web
+        d.redraw = trace.redraw
+        d._setLabelText = trace.label
+        d._refreshWeather = trace.weather
+        d._resumeAfterInactivity = trace.resume
+        with patch.object(m, '_runtime_health', trace.runtime), \
+                patch.object(m, '_worker_health', trace.worker), \
+                patch.object(m.time, 'time', return_value=123):
+            d.poll()
+            self.assertEqual(trace.mock_calls, [
+                call.root.after_cancel('old'), call.gui(), call.web(), call.redraw(),
+                call.label(d.imageNameLabel, 'photo'), call.runtime.sample(m.logger),
+                call.worker.sample(d.imageThread, m.logger),
+                call.worker.sample_progress(True, m.logger), call.weather(123),
+                call.resume(123), call.root.after(21, d.poll)])
+            trace.reset_mock()
+            d.job = None
+            trace.gui.side_effect = lambda: setattr(d, 'threadQuit', True)
+            d.poll()
+            self.assertEqual(trace.mock_calls, [call.gui()])
+
     def test_poll_schedule_failure_is_logged(self):
         d, m = self.d, self.m
         d.threadQuit = False
@@ -220,9 +313,15 @@ class WorkerTests(unittest.TestCase):
             d.getNextImage()
             sleep.assert_not_called()
         d.root, d.webServerProcess, d.job = Mock(), None, 'job'
-        with patch.object(m.push_notifications, 'push_message', side_effect=ValueError('offline')), patch.object(m, 'writeToWebServer'), patch.object(m.subprocess, 'run') as run:
+        with patch.object(m.push_notifications, 'push_message', side_effect=ValueError('offline')), patch.object(m.Display, 'writeToWebServer'), patch.object(m.application_lifecycle.subprocess, 'run') as run:
             self.assertTrue(d._stop_display('stop', command=('/fake',)))
-            run.assert_called_once_with(('/fake',), check=True)
+            self.assertEqual(run.call_args_list, [
+                unittest.mock.call(('/usr/bin/sudo', '-n', '-l', '/fake'), check=True,
+                    stdin=m.application_lifecycle.subprocess.DEVNULL, stdout=m.application_lifecycle.subprocess.DEVNULL,
+                    stderr=m.application_lifecycle.subprocess.PIPE, timeout=10),
+                unittest.mock.call(('/usr/bin/sudo', '-n', '/fake'), check=True,
+                    stdin=m.application_lifecycle.subprocess.DEVNULL, stdout=m.application_lifecycle.subprocess.DEVNULL,
+                    stderr=m.application_lifecycle.subprocess.PIPE, timeout=10)])
             d.root.quit.assert_called_once()
             self.assertFalse(d._stop_display('again'))
         self.assertTrue(d.threadQuit)
@@ -236,7 +335,7 @@ class WorkerTests(unittest.TestCase):
         d.imageThreadEvent.is_set.return_value = False
         d.collage = {'count': -1}
         d.getNextImage, d.transition, d.paint = Mock(), Mock(), Mock()
-        m.ALLOW_COLLAGE = False
+        d.allowCollage = False
         m.VIEW_DURATION = 10
         with patch.object(m.time, 'time', return_value=105):
             self.assertTrue(d.stepAnimation())
@@ -260,7 +359,7 @@ class WorkerTests(unittest.TestCase):
         d.isShowingThisDay = Mock(return_value=False)
         d.collage = {'count': -1, 'numImages': 1}
         rows = [{'id': i} for i in range(8)]
-        m.picturesDB5.choose_older_than.side_effect = lambda p, o, choose: (lambda result: (rows[result[0]], result[1]))(choose(len(rows)))
+        m.picturesDB5.choose_older_than.side_effect = lambda _p, _o, choose: (lambda result: (rows[result[0]], result[1]))(choose(len(rows)))
         for number, section in [(0, '1st 25'), (40, '1st quarter'), (60, '2nd/3rd quarter'), (90, '3rd/4rd quarter')]:
             with self.subTest(section=section):
                 d.threadQuit = False
@@ -279,7 +378,7 @@ class WorkerTests(unittest.TestCase):
         d.isShowingThisDay = Mock(return_value=False)
         d.collage = {'count': -1, 'numImages': 1}
         row = {'id': 1}
-        m.picturesDB5.choose_older_than.side_effect = lambda p, o, choose: (row, choose(1)[1])
+        m.picturesDB5.choose_older_than.side_effect = lambda _p, _o, choose: (row, choose(1)[1])
         for section in (40, 60):
             d.threadQuit = False
             d.imageThreadEvent.wait.side_effect = [None, None]
@@ -319,6 +418,36 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(m.picturesDB5.get_this_day.call_count, 57)
         d.setNextImageData.assert_called_once_with(row, False)
         m.picturesDB5.choose_older_than.assert_called_once()
+
+    def test_anniversary_collage_draw_and_publish_order(self):
+        d, m = self.d, self.m
+        row = {'id': 1}
+        for anniversary, expected in ((row, True), (None, False)):
+            with self.subTest(anniversary=anniversary):
+                d.threadQuit = False
+                d.imageThreadEvent = Mock()
+                d.imageThreadEvent.clear.side_effect = lambda: setattr(d, 'threadQuit', True)
+                d.workerStopEvent = Mock()
+                trace = Mock()
+                trace.draw.return_value = 99
+                trace.collage.return_value = True
+                trace.anniversary.return_value = anniversary
+                trace.regular.return_value = (row, 'regular')
+                d._anniversaryCollageActive = trace.collage
+                d._selectAnniversaryImage = trace.anniversary
+                d._selectRegularImage = trace.regular
+                d.setNextImageData = trace.publish
+                with patch.object(m.secrets, 'randbelow', trace.draw):
+                    d.determineNextImage()
+                now, older = trace.anniversary.call_args.args
+                self.assertEqual(now - older, m.timedelta(hours=3))
+                calls = [call.draw(100), call.collage(), call.anniversary(now, older)]
+                if not expected:
+                    calls.append(call.regular(older))
+                calls.append(call.publish(row, expected))
+                self.assertEqual(trace.mock_calls, calls)
+                d.imageThreadEvent.clear.assert_called_once_with()
+                d.workerStopEvent.wait.assert_not_called()
 
     def test_regular_selection_group_fallback(self):
         d, m = self.d, self.m
@@ -418,7 +547,7 @@ class WorkerTests(unittest.TestCase):
         d.isCurrentImageShown = Mock(return_value=True)
         d.getCurrentImageIndex = Mock(return_value=1)
         d.get_num_displayed = Mock(return_value=3)
-        with patch.object(m, 'writeToWebServer') as web:
+        with patch.object(m.Display, 'writeToWebServer') as web:
             self.assertTrue(d.showCurrentImage())
         d.paint.assert_called_once_with()
         self.assertEqual(web.call_count, 3)
@@ -426,6 +555,7 @@ class WorkerTests(unittest.TestCase):
     def test_instance_lock_does_not_block_another_display(self):
         first = self.d
         second = self.m.Display.__new__(self.m.Display)
+        second.webServerProcess = None
         second.varLock = threading.RLock()
         completed = threading.Event()
         def publish():

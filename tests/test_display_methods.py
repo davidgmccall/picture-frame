@@ -4,7 +4,7 @@ import threading
 from datetime import datetime
 from unittest.mock import Mock, patch
 from PIL import Image
-from test_support import load_display, make_display
+from test_support import make_display
 
 
 class DisplayMethodTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class DisplayMethodTests(unittest.TestCase):
         self.d.canvas.winfo_width.return_value = 100
         self.d.canvas.winfo_height.return_value = 100
         self.d.setAnimation = Mock()
-        self.m.frameSendToWebServer = None
+
 
     def test_image_management(self):
         d = self.d
@@ -57,6 +57,38 @@ class DisplayMethodTests(unittest.TestCase):
         d.cleanAddCurrentImage(image)
         self.assertEqual(len(d.currentImages), 1)
         self.m.logger.debug.assert_any_call("Unable to remove previous canvas image")
+
+    def test_canvas_cleanup_preserves_ids_and_continues_after_errors(self):
+        d = self.d
+        retained = {'canvasID': 2}
+        d.currentImages = [{'canvasID': 1}, {}, {'canvasID': 2},
+                           {'canvasID': 3}, retained]
+        d.canvas.delete.side_effect = [RuntimeError('canvas unavailable'), None]
+        d.cancelCollage()
+        self.assertEqual([args.args for args in d.canvas.delete.call_args_list], [(1,), (3,)])
+        self.assertEqual(d.currentImages, [retained])
+        self.assertIs(d.currentImages[0], retained)
+        self.assertEqual(self.m.logger.debug.call_count, 2)
+        d.canvas.delete.reset_mock(side_effect=True)
+        self.m.logger.debug.reset_mock()
+        # A retained image without a canvas ID must not cause other items to be deleted.
+        retained = {}
+        d.currentImages = [{'canvasID': 1}, retained]
+        d.cancelCollage()
+        d.canvas.delete.assert_not_called()
+        self.assertIs(d.currentImages[0], retained)
+        self.assertEqual(self.m.logger.debug.call_count, 2)
+        # Replacement removes all old IDs, including repeated IDs, in original order.
+        d.currentImages = [{'canvasID': 2}, {}, {'canvasID': 2}, {'canvasID': 3}]
+        self.m.logger.debug.reset_mock()
+        d.canvas.delete.side_effect = [RuntimeError('canvas unavailable'), None, None]
+        with Image.new('RGB', (100, 100)) as image:
+            d.cleanAddCurrentImage(image)
+            self.assertIs(d.currentImage(), image)
+        self.assertEqual([args.args for args in d.canvas.delete.call_args_list], [(2,), (2,), (3,)])
+        self.assertEqual(self.m.logger.debug.call_count, 2)
+        self.m.logger.debug.assert_called_with("Unable to remove previous canvas image")
+        self.assertFalse(d.showingThisDay)
 
     def test_resize_reuses_matching_image(self):
         d = self.d
@@ -187,8 +219,68 @@ class DisplayMethodTests(unittest.TestCase):
         d.showingThisDay = True
         self.assertFalse(d.isHomeToday())
 
+    def test_home_schedule_all_hours_and_overrides(self):
+        d = self.d
+        d.repeatsNight = (22, 6)
+        d.repeatsWeekday = (8, 17)
+        for day in range(6, 13):  # Monday through Sunday.
+            hours = set(range(6, 22)) if day >= 11 else {6, 7, 8, *range(17, 22)}
+            for hour in range(24):
+                moment = datetime(2025, 1, day, hour)
+                for home, anniversary in ((False, False), (True, False),
+                                          (False, True), (True, True)):
+                    with self.subTest(day=day, hour=hour, home=home, anniversary=anniversary):
+                        d.homeToday = home
+                        d.showingThisDay = anniversary
+                        self.assertEqual(d.isHomeToday(moment),
+                                         not anniversary and (home or hour in hours))
+
+    def test_home_schedule_alternative_ranges(self):
+        d = self.d
+        d.homeToday = False
+        d.showingThisDay = False
+        for night, weekday in (((21, 7), (8, 18)), ((0, 24), (0, 24)),
+                               ((24, 0), (12, 12)), ((8, 22), (23, 2)),
+                               ((6, 6), (4, 4))):
+            d.repeatsNight, d.repeatsWeekday = list(night), list(weekday)
+            morning = set(range(night[1], weekday[0] + 1))
+            evening = set(range(weekday[1], night[0]))
+            weekend = set(range(night[1], night[0]))
+            for day in range(6, 13):
+                expected_hours = weekend if day >= 11 else morning | evening
+                for hour in range(24):
+                    with self.subTest(night=night, weekday=weekday, day=day, hour=hour):
+                        self.assertEqual(d.isHomeToday(datetime(2025, 1, day, hour, 59, 59)),
+                                         hour in expected_hours)
+            self.assertEqual(d.repeatsNight, list(night))
+            self.assertEqual(d.repeatsWeekday, list(weekday))
+
+    def test_home_schedule_clock_and_override_precedence(self):
+        d = self.d
+        d.showingThisDay = False
+        d.homeToday = False
+        d.repeatsNight = (22, 6)
+        d.repeatsWeekday = (8, 17)
+        moment = datetime(2025, 1, 6, 8)
+        with patch.object(self.m, 'datetime') as clock:
+            clock.now.return_value = moment
+            self.assertTrue(d.isHomeToday(moment))
+            clock.now.assert_not_called()
+            self.assertTrue(d.isHomeToday())
+            clock.now.assert_called_once_with()
+            clock.reset_mock()
+            override = object()
+            d.homeToday = override
+            d.repeatsNight = d.repeatsWeekday = None
+            self.assertIs(d.isHomeToday(), override)
+            clock.now.assert_called_once_with()
+            clock.reset_mock()
+            d.showingThisDay = True
+            self.assertIs(d.isHomeToday(), False)
+            clock.now.assert_not_called()
+
     def test_menu(self):
-        d, m = self.d, self.m
+        d = self.d
         d.root = Mock()
         d.rootMenu, d.rootEmptyMenu = Mock(), Mock()
         d.showMenu()
@@ -202,6 +294,7 @@ class DisplayMethodTests(unittest.TestCase):
     def test_menu_state_is_instance_local(self):
         first = self.d
         second = self.m.Display.__new__(self.m.Display)
+        second.webServerProcess = None
         for display in (first, second):
             display.root = Mock()
             display.rootMenu = Mock()

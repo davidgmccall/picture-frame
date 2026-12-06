@@ -42,11 +42,16 @@ def fetch_weather(*, api_key, latitude, longitude, units):
     query = urlencode({'lat': latitude, 'lon': longitude,
                        'exclude': 'hourly,minutely', 'units': units,
                        'appid': api_key})
-    with requests.get(f'{WEATHER_URL}?{query}', timeout=10, allow_redirects=False) as response:
-        response.raise_for_status()
-        if response.status_code != 200:
-            raise ValueError("Unexpected weather response status")
-        return parse_weather(json.loads(response.content))
+    try:
+        with requests.get(f'{WEATHER_URL}?{query}', timeout=10, allow_redirects=False) as response:
+            response.raise_for_status()
+            if response.status_code != 200:
+                raise ValueError("Unexpected weather response status")
+            return parse_weather(json.loads(response.content))
+    except requests.RequestException as exc:
+        # Requests errors can include the full URL (including the API key).
+        # Suppress the original exception chain before logging or reporting it.
+        raise RuntimeError(f'Weather request failed ({type(exc).__name__})') from None
 
 
 def fetch_icon(icon):

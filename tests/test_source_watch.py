@@ -2,6 +2,7 @@
 from importlib import metadata
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -47,6 +48,59 @@ class SourceWatchTests(unittest.TestCase):
         self.now += seconds
         watch.poll()
 
+    @patch('pictureframe.source_watch.shutil.which', return_value=None)
+    @patch('pictureframe.source_watch.subprocess.run')
+    def test_display_only_restart_ignores_web_changes(self, node_check, find_node):
+        self.write('picture-frame.py')
+        script = self.write('frame.js', root=self.web)
+        manifest = self.write('package.json', '{}', self.web)
+        asset = self.write('icons/icon.svg', root=self.web)
+        for web_dir in (None, ''):
+            with self.subTest(web_dir=web_dir):
+                restart = Mock()
+                with self.watch(web_dir, on_change=restart) as watch:
+                    self.assertEqual([label for label, _ in watch.monitors], [''])
+                    script.write_text('const broken = ;')
+                    manifest.write_text('invalid JSON')
+                    asset.write_text('changed asset')
+                    self.tick(watch)
+                    self.tick(watch, 10)
+                    restart.assert_not_called()
+                    self.assertFalse(watch.pending)
+                    self.write('picture-frame.py', 'def broken(', raw=True)
+                    self.tick(watch)
+                    self.tick(watch, 10)
+                    restart.assert_not_called()
+                    self.write('picture-frame.py', 'valid Python update')
+                    self.tick(watch)
+                    self.tick(watch, 10)
+                    restart.assert_called_once_with()
+                    self.assertFalse(watch.pending)
+                script.write_text('// restored')
+                manifest.write_text('{}')
+                asset.write_text('restored asset')
+        find_node.assert_not_called()
+        node_check.assert_not_called()
+
+    def test_missing_javascript_is_distinct_from_missing_node(self):
+        script = self.write('frame.js', root=self.web)
+        restart = Mock()
+        with self.watch(self.web, on_change=restart) as watch:
+            script.unlink()
+            self.tick(watch)
+            with patch('pictureframe.source_watch.shutil.which', return_value=None) as find_node:
+                self.tick(watch, 10)
+                find_node.assert_not_called()
+            restart.assert_not_called()
+            self.logger.warning.assert_called_once_with(
+                'Source restart deferred: %s (%s)', str(script), 'FileNotFoundError')
+
+    def test_enabled_external_web_directory_without_bundled_tree(self):
+        self.web.rmdir()
+        with self.watch(self.deployed) as watch:
+            self.assertEqual([label for label, _ in watch.monitors],
+                             ['', 'deployed webserver'])
+
     def test_real_scope_and_settled_batch(self):
         names = list(ROOT_FILES) + [f'{package}/nested/runtime.py' for package in PACKAGES]
         for name in names:
@@ -86,6 +140,70 @@ class SourceWatchTests(unittest.TestCase):
         count = self.root.after.call_count
         watch.poll()
         self.assertEqual(self.root.after.call_count, count)
+
+    def test_runtime_assets_only_restart_after_settle(self):
+        image = self.write('icons/nested/icon.png', root=self.web)
+        image.write_bytes(b'\x89PNG\xff')
+        ignored = ['favicon/favicon.xcf', 'icons/artwork/icon.psd',
+                   'icons/.hidden/icon.png', 'icons/tests/icon.svg']
+        for name in ignored:
+            self.write(name, root=self.web)
+        restart = Mock()
+        with self.watch(self.deployed, on_change=restart) as watch:
+            for name in ignored:
+                self.write(name, 'changed artwork', self.web)
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.logger.warning.assert_not_called()
+            image.write_bytes(b'\x89PNG\xfe')
+            self.tick(watch)
+            self.write('favicon/manifest.json', '{"name":"frame"}', self.web, raw=True)
+            self.tick(watch)
+            self.tick(watch, 5)
+            restart.assert_not_called()
+            self.tick(watch, 5)
+            restart.assert_called_once_with()
+            self.logger.warning.assert_called_once_with(
+                'Settled source changes; restarting: %s',
+                'webserver/favicon/manifest.json, webserver/icons/nested/icon.png')
+
+    def test_runtime_asset_removal_and_missing_root(self):
+        image = self.write('icons/nested/icon.svg', root=self.web)
+        restart = Mock()
+        with self.watch(self.web, on_change=restart) as watch:
+            image.unlink()
+            image.parent.rmdir()
+            (self.web / 'icons').rmdir()
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.logger.warning.assert_called_with(
+                'Source restart deferred: %s (%s)', str(self.web / 'icons/nested/icon.svg'), 'FileNotFoundError')
+            (self.web / 'icons').symlink_to(self.project, target_is_directory=True)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.logger.warning.assert_called_with(
+                'Source restart deferred: %s (%s)', str(self.web / 'icons/nested/icon.svg'), 'ValueError')
+            (self.web / 'icons').unlink()
+            (self.web / 'icons').mkdir()
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+
+    def test_invalid_asset_manifest_defers_restart(self):
+        path = self.write('favicon/manifest.json', '{}', self.web, raw=True)
+        restart = Mock()
+        with self.watch(self.web, on_change=restart) as watch:
+            path.write_text('[]')
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.logger.warning.assert_called_with(
+                'Source restart deferred: %s (%s)', str(self.web / 'favicon/manifest.json'), 'ValueError')
+            path.write_text('{"name":"frame"}')
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
 
     def test_cross_root_settle_and_deployed_scope(self):
         self.write('picture-frame.py')
@@ -136,7 +254,49 @@ class SourceWatchTests(unittest.TestCase):
             self.tick(watch)
             self.logger.warning.assert_called_with('Settled source changes (observation only): %s', 'picture-frame.py')
 
-    def test_restart_once_after_settled_changes(self):
+    def test_scan_failure_and_validation_retry_keep_complete_batch(self):
+        self.write('picture-frame.py')
+        self.write('frame.css', 'body {}', self.deployed)
+        restart = Mock()
+        with self.watch(self.deployed, on_change=restart) as watch:
+            self.write('picture-frame.py', 'changed application')
+            self.write('frame.css', 'body {color: red}', self.deployed)
+            with patch.object(watch.monitors[0][1], 'poll', side_effect=OSError('private data')):
+                self.tick(watch)
+            self.assertEqual(watch.pending, {('deployed webserver', 'frame.css')})
+            self.assertIsNone(watch.last_change)
+            self.tick(watch)
+            pending = {('', 'picture-frame.py'), ('deployed webserver', 'frame.css')}
+            self.assertEqual(watch.pending, pending)
+            self.assertEqual(watch.last_change, self.now)
+            with patch.object(watch, '_validate_changes', side_effect=[False, True]) as validate:
+                self.tick(watch, 9)
+                validate.assert_not_called()
+                count = self.root.after.call_count
+                self.tick(watch, 1)
+                validate.assert_called_once_with()
+                self.assertEqual(watch.pending, pending)
+                self.assertEqual(watch.last_change, self.now)
+                self.assertEqual(watch.job, 'job')
+                self.assertEqual(self.root.after.call_count, count + 1)
+                self.tick(watch, 9)
+                validate.assert_called_once_with()
+                restart.assert_not_called()
+                count = self.root.after.call_count
+                self.tick(watch, 1)
+                self.assertEqual(validate.call_count, 2)
+                restart.assert_called_once_with()
+                self.assertFalse(watch.pending)
+                self.assertFalse(watch.active)
+                self.assertIsNone(watch.job)
+                self.assertEqual(self.root.after.call_count, count)
+            self.logger.warning.assert_called_with(
+                'Settled source changes; restarting: %s',
+                'deployed webserver/frame.css, picture-frame.py')
+
+    @patch('pictureframe.source_watch.shutil.which', return_value='/test/node')
+    @patch('pictureframe.source_watch.subprocess.run')
+    def test_restart_once_after_settled_changes(self, node_check, find_node):
         self.write('picture-frame.py')
         self.write('frameweb.js', root=self.deployed)
         restart = Mock()
@@ -160,6 +320,11 @@ class SourceWatchTests(unittest.TestCase):
             restart.assert_called_once_with()
             self.assertEqual(self.root.after.call_count, count)
         self.root.after_cancel.assert_not_called()
+        find_node.assert_called_once_with('node')
+        node_check.assert_called_once_with(
+            ['/test/node', '--check', str(self.deployed / 'frameweb.js')],
+            cwd=self.deployed, env={k: v for k, v in os.environ.items() if k != 'NODE_OPTIONS'},
+            check=True, timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def test_restart_callback_error_does_not_retry(self):
         self.write('picture-frame.py')
@@ -194,7 +359,9 @@ class SourceWatchTests(unittest.TestCase):
         self.discovery.side_effect = roots.get
         return roots
 
-    def test_editable_dependencies_settle_with_application_and_web(self):
+    @patch('pictureframe.source_watch.shutil.which', return_value='/test/node')
+    @patch('pictureframe.source_watch.subprocess.run')
+    def test_editable_dependencies_settle_with_application_and_web(self, node_check, find_node):
         roots = self.configure_editable()
         push = roots['dgm-pushover']
         monitor = roots['dgm-source-monitor']
@@ -228,6 +395,11 @@ class SourceWatchTests(unittest.TestCase):
                 'dgm-source-monitor/source_monitor/monitor.py, picture-frame.py')
             self.tick(watch)
             restart.assert_called_once_with()
+        find_node.assert_called_once_with('node')
+        node_check.assert_called_once_with(
+            ['/test/node', '--check', str(self.deployed / 'frameweb.js')],
+            cwd=self.deployed, env={k: v for k, v in os.environ.items() if k != 'NODE_OPTIONS'},
+            check=True, timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def test_editable_scan_failure_defers_restart(self):
         roots = self.configure_editable()
@@ -262,7 +434,7 @@ class SourceWatchTests(unittest.TestCase):
             self.tick(watch, 10)
             restart.assert_not_called()
             self.assertEqual(len(watch.pending), 2)
-            self.logger.warning.assert_called_with('Source restart deferred: %s (%s)', 'pushover.py', 'SyntaxError')
+            self.logger.warning.assert_called_with('Source restart deferred: %s (%s)', str(push / 'pushover.py'), 'SyntaxError')
             self.write('pushover.py', 'corrected dependency content', push)
             self.tick(watch)
             self.tick(watch, 10)
@@ -278,7 +450,7 @@ class SourceWatchTests(unittest.TestCase):
             self.tick(watch)
             self.tick(watch, 10)
             restart.assert_not_called()
-            self.logger.warning.assert_called_with('Source restart deferred: %s (%s)', 'picture-frame.ini', 'ConfigurationError')
+            self.logger.warning.assert_called_with('Source restart deferred: %s (%s)', str(self.project / 'picture-frame.ini'), 'ConfigurationError')
             before = dict(os.environ)
             self.write('picture-frame.ini', example + '\nSOURCE_WATCH_TEST = 12345\n', raw=True)
             self.tick(watch)
@@ -286,42 +458,139 @@ class SourceWatchTests(unittest.TestCase):
             restart.assert_called_once_with()
             self.assertEqual(dict(os.environ), before)
 
-    def test_web_validation_retains_invalid_batch(self):
+    @patch('pictureframe.source_watch.shutil.which', return_value='/test/node')
+    @patch('pictureframe.source_watch.subprocess.run')
+    def test_web_validation_retains_invalid_batch(self, node_check, find_node):
         self.write('frameweb.js', root=self.web)
         self.write('package.json', '{}', self.web)
         self.write('frame.css', 'body {}', self.web)
         restart = Mock()
-        with self.watch(on_change=restart) as watch:
+        with self.watch(self.web, on_change=restart) as watch:
             self.write('frameweb.js', 'const broken = ;', self.web, raw=True)
+            node_check.side_effect = subprocess.CalledProcessError(1, 'node')
             self.write('frame.css', 'body { color: red; }', self.web)
             self.tick(watch)
             self.tick(watch, 10)
             restart.assert_not_called()
+            self.logger.warning.assert_called_with(
+                'Source restart deferred: %s (%s)', str(self.web / 'frameweb.js'), 'CalledProcessError')
+            node_check.assert_called_once()
+            node_check.side_effect = None
             self.write('frameweb.js', 'valid script replacement', self.web)
             self.write('package.json', '[]', self.web)
             self.tick(watch)
             self.tick(watch, 10)
             restart.assert_not_called()
-            self.logger.warning.assert_called_with('Source restart deferred: %s (%s)', 'package.json', 'ValueError')
+            self.logger.warning.assert_called_with('Source restart deferred: %s (%s)', str(self.web / 'package.json'), 'ValueError')
             self.write('package.json', '{"name":"frame"}', self.web)
             self.tick(watch)
             self.tick(watch, 10)
             restart.assert_called_once_with()
+        self.assertEqual(find_node.call_count, node_check.call_count)
+        self.assertGreaterEqual(node_check.call_count, 2)
 
-    def test_unavailable_node_and_read_errors_defer_restart(self):
-        self.write('frameweb.js', root=self.web)
+    @patch('pictureframe.source_watch.shutil.which', return_value='/test/node')
+    @patch('pictureframe.source_watch.subprocess.run')
+    def test_text_validation_precedes_node_and_preserves_pending(self, node_check, find_node):
+        script = self.write('frame.js', root=self.web)
+        css = self.write('frame.css', 'body {}', self.web)
         restart = Mock()
-        with self.watch(on_change=restart) as watch:
-            self.write('frameweb.js', 'changed script', self.web)
+        with self.watch(self.web, on_change=restart) as watch:
+            script.write_text('const valid = 1;')
+            css.write_bytes(b'\xff')
             self.tick(watch)
-            with patch('pictureframe.source_watch.shutil.which', return_value=None):
-                self.tick(watch, 10)
+            self.tick(watch, 10)
             restart.assert_not_called()
-            with patch('pictureframe.source_watch.subprocess.run', side_effect=subprocess.TimeoutExpired('node', 2)):
+            find_node.assert_not_called()
+            node_check.assert_not_called()
+            self.assertEqual(watch.pending, {('webserver', 'frame.js'),
+                                             ('webserver', 'frame.css')})
+            self.logger.warning.assert_called_once_with(
+                'Source restart deferred: %s (%s)', str(css), 'UnicodeDecodeError')
+            css.write_text('body { color: red; }')
+            self.tick(watch)
+            with patch.dict(os.environ, {'NODE_OPTIONS': '--require private-hook'}):
                 self.tick(watch, 10)
+                self.assertEqual(os.environ['NODE_OPTIONS'], '--require private-hook')
+                expected_env = {k: v for k, v in os.environ.items() if k != 'NODE_OPTIONS'}
+                node_check.assert_called_once_with(
+                    ['/test/node', '--check', str(script)], cwd=self.web,
+                    env=expected_env, check=True, timeout=2,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            find_node.assert_called_once_with('node')
+            restart.assert_called_once_with()
+            self.assertFalse(watch.pending)
+
+    def test_optional_removals_do_not_bypass_required_file_validation(self):
+        module = self.write('pictureframe/obsolete.py')
+        asset = self.write('icons/obsolete.svg', root=self.web)
+        required = self.write('picturesDB5.py')
+        restart = Mock()
+        with self.watch(self.web, on_change=restart) as watch:
+            module.unlink()
+            asset.unlink()
+            required.unlink()
+            self.tick(watch)
+            self.tick(watch, 10)
             restart.assert_not_called()
+            self.assertEqual(watch.pending, {('', 'pictureframe/obsolete.py'),
+                                             ('', 'picturesDB5.py'),
+                                             ('webserver', 'icons/obsolete.svg')})
+            self.logger.warning.assert_called_once_with(
+                'Source restart deferred: %s (%s)', str(required), 'FileNotFoundError')
+            self.write('picturesDB5.py', 'restored database entry point')
+            self.tick(watch)
             self.tick(watch, 10)
             restart.assert_called_once_with()
+            self.assertFalse(watch.pending)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is not installed')
+    def test_real_node_syntax_validation(self):
+        # Retain genuine Node syntax validation separately from portable unit tests.
+        self.write('frameweb.js', root=self.web)
+        restart = Mock()
+        with self.watch(self.web, on_change=restart) as watch:
+            self.write('frameweb.js', 'const broken = ;', self.web, raw=True)
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.logger.warning.assert_called_with(
+                'Source restart deferred: %s (%s)', str(self.web / 'frameweb.js'), 'CalledProcessError')
+            self.write('frameweb.js', 'const valid = 1;', self.web, raw=True)
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+
+    @patch('pictureframe.source_watch.shutil.which', return_value='/test/node')
+    @patch('pictureframe.source_watch.subprocess.run')
+    def test_unavailable_node_and_read_errors_defer_restart(self, node_check, find_node):
+        self.write('frameweb.js', root=self.web)
+        restart = Mock()
+        with self.watch(self.web, on_change=restart) as watch:
+            self.write('frameweb.js', 'changed script', self.web)
+            self.tick(watch)
+            find_node.return_value = None
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            node_check.assert_not_called()
+            self.logger.warning.assert_called_with(
+                'Source restart deferred: %s (%s)', str(self.web / 'frameweb.js'), 'Node executable not found on PATH')
+            self.tick(watch, 10)
+            self.logger.warning.assert_called_once()
+            self.tick(watch, 50)
+            self.assertEqual(self.logger.warning.call_count, 2)
+            find_node.return_value = '/test/node'
+            node_check.side_effect = subprocess.TimeoutExpired('node', 2)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            node_check.assert_called_once()
+            self.logger.warning.assert_called_with(
+                'Source restart deferred: %s (%s)', str(self.web / 'frameweb.js'), 'TimeoutExpired')
+            node_check.side_effect = None
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+            self.assertEqual(node_check.call_count, 2)
+            self.assertEqual(find_node.call_count, 5)
 
     def test_required_file_missing_symlink_and_fifo(self):
         entry = self.write('picture-frame.py')
@@ -345,7 +614,7 @@ class SourceWatchTests(unittest.TestCase):
             with patch.object(Path, 'read_bytes', side_effect=OSError('private error contents')):
                 self.tick(watch, 10)
             restart.assert_not_called()
-            self.logger.warning.assert_called_with('Source restart deferred: %s (%s)', 'picture-frame.py', 'OSError')
+            self.logger.warning.assert_called_with('Source restart deferred: %s (%s)', str(self.project / 'picture-frame.py'), 'OSError')
             self.tick(watch, 10)
             restart.assert_called_once_with()
 
@@ -367,6 +636,97 @@ class SourceWatchTests(unittest.TestCase):
             self.tick(watch, 10)
             restart.assert_not_called()
             self.write('pictureframe/__init__.py', 'restored initializer')
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+
+    def test_required_presentation_module_removal_blocks_restart(self):
+        path = self.write('pictureframe/display_presentation.py')
+        restart = Mock()
+        with self.watch(on_change=restart) as watch:
+            path.unlink()
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.write('pictureframe/display_presentation.py', 'restored module')
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+
+    def test_required_metadata_module_removal_blocks_restart(self):
+        path = self.write('pictureframe/photo_metadata.py')
+        restart = Mock()
+        with self.watch(on_change=restart) as watch:
+            path.unlink()
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.write('pictureframe/photo_metadata.py', 'restored module')
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+
+    def test_required_query_module_removal_blocks_restart(self):
+        path = self.write('pictureframe/photo_queries.py')
+        restart = Mock()
+        with self.watch(on_change=restart) as watch:
+            path.unlink()
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.write('pictureframe/photo_queries.py', 'restored module')
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+
+    def test_required_scanner_module_removal_blocks_restart(self):
+        path = self.write('pictureframe/photo_scanner.py')
+        restart = Mock()
+        with self.watch(on_change=restart) as watch:
+            path.unlink()
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.write('pictureframe/photo_scanner.py', 'restored module')
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+
+    def test_required_deployment_filesystem_module_removal_blocks_restart(self):
+        path = self.write('pictureframe/deployment_filesystem.py')
+        restart = Mock()
+        with self.watch(on_change=restart) as watch:
+            path.unlink()
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.write('pictureframe/deployment_filesystem.py', 'restored module')
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+
+    def test_required_deployment_dependencies_module_removal_blocks_restart(self):
+        path = self.write('pictureframe/deployment_dependencies.py')
+        restart = Mock()
+        with self.watch(on_change=restart) as watch:
+            path.unlink()
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.write('pictureframe/deployment_dependencies.py', 'restored module')
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_called_once_with()
+
+    def test_required_deployment_backups_module_removal_blocks_restart(self):
+        path = self.write('pictureframe/deployment_backups.py')
+        restart = Mock()
+        with self.watch(on_change=restart) as watch:
+            path.unlink()
+            self.tick(watch)
+            self.tick(watch, 10)
+            restart.assert_not_called()
+            self.write('pictureframe/deployment_backups.py', 'restored module')
             self.tick(watch)
             self.tick(watch, 10)
             restart.assert_called_once_with()
@@ -463,6 +823,23 @@ class EditableRootTests(unittest.TestCase):
             with self.subTest(raw=raw), patch('pictureframe.source_watch.metadata.distribution') as dist:
                 dist.return_value.read_text.return_value = raw
                 self.assertIsNone(editable_root('dgm-pushover'))
+
+    def test_editable_flag_and_resolution_failure_boundaries(self):
+        with patch('pictureframe.source_watch.metadata.distribution') as dist:
+            for flag in (1, 'true', None, [], {}):
+                with self.subTest(flag=flag), patch('pictureframe.source_watch.logging.warning') as warning:
+                    # Non-Boolean truthy flags must not trigger URL parsing or warnings.
+                    dist.return_value.read_text.return_value = json.dumps({
+                        'dir_info': {'editable': flag}})
+                    self.assertIsNone(editable_root('dgm-pushover'))
+                    warning.assert_not_called()
+            dist.return_value.read_text.return_value = json.dumps({
+                'url': 'file:///tmp/private-checkout', 'dir_info': {'editable': True}})
+            with patch('pictureframe.source_watch.Path.resolve', side_effect=RuntimeError('private path')):
+                with self.assertLogs(level='WARNING') as logs:
+                    self.assertIsNone(editable_root('dgm-pushover'))
+                self.assertEqual(logs.output, [
+                    'WARNING:root:Unable to read editable source metadata for dgm-pushover'])
 
     def test_malformed_metadata_does_not_monitor_arbitrary_paths(self):
         bad = ['[]', '{"dir_info": []}', 'invalid json', '{"dir_info": {"editable": true}}']

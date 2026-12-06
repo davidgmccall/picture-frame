@@ -11,6 +11,8 @@ class CollageSelectionTests(unittest.TestCase):
         self.m, self.d = make_display()
         d = self.d
         d.collage = self.m.NO_COLLAGE.copy()
+        d.allowCollage = False
+        d.animationMenu = None
         d.currentImages = []
         d.haveCurrentImage = Mock(return_value=True)
         d.isShowingThisDay = Mock(return_value=False)
@@ -23,7 +25,7 @@ class CollageSelectionTests(unittest.TestCase):
         d.viewDuration = self.m.VIEW_DURATION = 10
 
     def test_worker_snapshot_and_unlocked_image_load(self):
-        d, m = self.d, self.m
+        d = self.d
         d.isShowingThisDay.return_value = True
         d.collage = FOUR_COLLAGE.copy()
         observed = []
@@ -45,15 +47,33 @@ class CollageSelectionTests(unittest.TestCase):
     def test_automatic_selection(self):
         d, m = self.d, self.m
         for anniversary, draws, count in [(False, [3], -1), (False, [2, 4], 3), (True, [5], 4)]:
-            with self.subTest(draws=draws), patch.object(m, 'ALLOW_COLLAGE', True), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', side_effect=draws):
+            with self.subTest(draws=draws), patch.object(d, 'allowCollage', True), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', side_effect=draws):
                 d.collage = m.NO_COLLAGE.copy()
                 d.isShowingThisDay.return_value = anniversary
                 d.stepAnimation()
                 self.assertEqual(d.collage['count'], count)
 
+    def test_toggle_automatic_collages_during_playback(self):
+        d, m = self.d, self.m
+        with patch.object(m.secrets, 'randbelow', side_effect=[0, 0]) as rand:
+            self.assertTrue(d._advanceCollage())
+            self.assertEqual(d.collage, m.NO_COLLAGE)
+            rand.assert_not_called()
+            d.toggleCollage()
+            self.assertTrue(d.allowCollage)
+            self.assertTrue(d._advanceCollage())
+            self.assertEqual(d.collage['count'], 3)
+            d.toggleCollage()
+            self.assertFalse(d.allowCollage)
+            for count in (2, 1, 0, -1, -1):
+                self.assertTrue(d._advanceCollage())
+                self.assertEqual(d.collage['count'], count)
+            self.assertEqual(rand.call_count, 2)
+            d.setAnimation.assert_not_called()
+
     def test_manual_collage_when_disabled(self):
         d, m = self.d, self.m
-        with patch.object(m, 'ALLOW_COLLAGE', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=0) as rand:
+        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=0) as rand:
             d.forceCollage()
             d.setAnimation.assert_called_once_with(True)
             for count in (3, 2, 1, 0, -1):
@@ -67,7 +87,7 @@ class CollageSelectionTests(unittest.TestCase):
     def test_collage_templates_are_not_mutated(self):
         d, m = self.d, self.m
         for template, draw in ((FOUR_COLLAGE, 0), (FIVE_COLLAGE, 5)):
-            with self.subTest(draw=draw), patch.object(m, 'ALLOW_COLLAGE', False), patch.object(m.secrets, 'randbelow', return_value=draw):
+            with self.subTest(draw=draw), patch.object(d, 'allowCollage', False), patch.object(m.secrets, 'randbelow', return_value=draw):
                 original = template.copy()
                 d.forceCollage()
                 self.assertTrue(d._advanceCollage())
@@ -96,7 +116,7 @@ class CollageSelectionTests(unittest.TestCase):
     def test_five_image_collage_completes(self):
         d, m = self.d, self.m
         d.forceCollage()
-        with patch.object(m, 'ALLOW_COLLAGE', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=5):
+        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=5):
             for count in (4, 3, 2, 1, 0, -1):
                 self.assertEqual(d.stepAnimation(), count >= 0)
                 self.assertEqual(d.collage['count'], count)
@@ -122,7 +142,7 @@ class CollageSelectionTests(unittest.TestCase):
     def test_pending_worker_does_not_skip_collage_slot(self):
         d, m = self.d, self.m
         d.forceCollage()
-        with patch.object(m, 'ALLOW_COLLAGE', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=0):
+        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=0):
             d.imageThreadEvent.is_set.return_value = True
             self.assertTrue(d.stepAnimation())
             self.assertTrue(d._forceCollage)
@@ -143,7 +163,7 @@ class CollageSelectionTests(unittest.TestCase):
         d, m = self.d, self.m
         d.forceCollage()
         d.getNextImage.side_effect = [False, True, False, True]
-        with patch.object(m, 'ALLOW_COLLAGE', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=0):
+        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=0):
             self.assertTrue(d.stepAnimation())
             self.assertEqual(d.collage['count'], -1)
             self.assertTrue(d._forceCollage)
@@ -167,5 +187,5 @@ class CollageSelectionTests(unittest.TestCase):
         d.isCurrentImageShown = Mock(return_value=True)
         d.getCurrentImageIndex = Mock(return_value=1)
         d.get_num_displayed = Mock(return_value=2)
-        with patch.object(m, 'writeToWebServer'):
+        with patch.object(m.Display, 'writeToWebServer'):
             self.assertTrue(d.getNextImage())

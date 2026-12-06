@@ -3,17 +3,55 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from subprocess import CalledProcessError
 import unittest
 from unittest.mock import Mock, patch
 from pictureframe import web_server
 
 
 class WebTests(unittest.TestCase):
+    def test_deployment_selection_and_bypass(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home), \
+                patch.object(web_server, 'run') as run:
+            repository = Path(__file__).resolve().parents[1]
+            destination = Path(home, 'custom web')
+            destination.mkdir()
+            alias = Path(home, 'external alias')
+            alias.symlink_to(destination, target_is_directory=True)
+            internal_alias = Path(home, 'internal alias')
+            internal_alias.symlink_to(repository / 'webserver', target_is_directory=True)
+            for directory, args in [(None, []), ('', []),
+                                    (str(repository), []),
+                                    (str(repository / 'webserver'), []),
+                                    (str(repository / 'other' / 'nested'), []),
+                                    (str(internal_alias), []),
+                                    (str(destination), ['--no-deploy'])]:
+                web_server.prepare_deployment(directory, args)
+            run.assert_not_called()
+            helper = str(repository / 'deploy-webserver.bash')
+            for directory in (str(destination) + '/', str(alias), os.path.relpath(destination),
+                              str(repository) + '-outside'):
+                with self.subTest(directory=directory):
+                    run.reset_mock()
+                    web_server.prepare_deployment(directory, ['--nopushover'])
+                    run.assert_called_once_with(
+                        ['/bin/bash', helper, '--dest', os.path.realpath(directory),
+                         '--apply'], check=True)
+
+    def test_deployment_failure(self):
+        for error in (OSError('bash unavailable'), CalledProcessError(1, 'helper')):
+            with self.subTest(error=error), patch.object(web_server, 'run', side_effect=error):
+                with self.assertRaisesRegex(SystemExit, 'Webserver deployment failed'):
+                    web_server.prepare_deployment(os.path.expanduser('~/FramePhotosWeb/'), [])
+
     def test_write(self):
         stream = Mock()
         self.assertTrue(web_server.write_message(stream, 'restart\n'))
         stream.write.assert_called_once_with('restart\n')
         stream.flush.assert_called_once_with()
+        self.assertFalse(web_server.write_message(None, 'restart\n'))
+        self.assertFalse(web_server.write_message(stream, ''))
+        stream.write.assert_called_once_with('restart\n')
 
     def test_write_real_pipe(self):
         reader, writer = os.pipe()
@@ -105,14 +143,47 @@ class WebTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 web_server.read_message(stream)
 
-    @patch('pictureframe.web_server.requests.get')
-    def test_health(self, get):
-        response = get.return_value.__enter__.return_value
-        for status in (200, 503):
-            response.status_code = status
-            self.assertEqual(web_server.server_healthy(), status == 200)
-        get.assert_called_with('http://localhost:8000/', timeout=5)
-        self.assertEqual(get.return_value.__exit__.call_count, 2)
+    @patch('pictureframe.web_server.requests.Session')
+    def test_health(self, session):
+        client = session.return_value.__enter__.return_value
+        response = client.get.return_value.__enter__.return_value
+        for address, host in (('', '127.0.0.1'), ('0.0.0.0', '127.0.0.1'),
+                              ('::', '[::1]'), ('::1', '[::1]'),
+                              ('192.0.2.1', '192.0.2.1')):
+            with patch.dict(os.environ, WEB_BIND_ADDRESS=address):
+                for status, body, expected in ((200, 'picture-frame healthy', True),
+                                               (200, 'wrong service', False),
+                                               (503, 'picture-frame healthy', False)):
+                    response.status_code, response.text = status, body
+                    self.assertEqual(web_server.server_healthy(), expected)
+                client.get.assert_called_with(f'http://{host}:8000/health', timeout=5,
+                                              allow_redirects=False)
+                self.assertFalse(client.trust_env)
+
+    def test_configure_access(self):
+        with patch.dict(os.environ, {'WEB_BIND_ADDRESS': '::'}, clear=True):
+            web_server.configure_access({'WEB_AUTH_ENABLED': True, 'WEB_BIND_ADDRESS': '127.0.0.1'})
+            self.assertEqual(os.environ['WEB_AUTH_ENABLED'], 'True')
+            self.assertEqual(os.environ['WEB_BIND_ADDRESS'], '127.0.0.1')
+            self.assertNotIn('WEB_AUTH_PASSWORD_FILE', os.environ)
+
+    def test_access_preflight(self):
+        with patch.dict(os.environ, {'WEB_AUTH_ENABLED': 'True'}, clear=True), \
+                patch.object(web_server.shutil, 'which', return_value='/opt/node'), \
+                patch.object(web_server, 'run') as run, \
+                patch.object(web_server, 'Popen') as popen, \
+                patch.object(web_server.os, 'set_blocking'):
+            self.assertIs(web_server.start_server('/web'), popen.return_value)
+            run.assert_called_once_with(['/opt/node', '-e', "const config = require('./server-config'); "
+                                         "if (typeof config.accessGuard !== 'function') throw Error('Upgrade deployed webserver'); "
+                                         "config.readConfig()"],
+                                        cwd='/web', env={'WEB_AUTH_ENABLED': 'True', 'WEB_DIR': '/web'}, check=True)
+            for error in (OSError('missing'), CalledProcessError(1, 'node')):
+                popen.reset_mock()
+                run.side_effect = error
+                with self.assertRaisesRegex(SystemExit, 'Invalid webserver access configuration'):
+                    web_server.start_server('/web')
+                popen.assert_not_called()
 
     @patch('pictureframe.web_server.shutil.which', return_value='/opt/node/bin/node')
     @patch('pictureframe.web_server.os.set_blocking')
@@ -127,7 +198,8 @@ class WebTests(unittest.TestCase):
         popen.assert_called_once_with(
             ['/opt/node/bin/node', 'frameweb.js'],
             stdin=web_server.PIPE, stdout=web_server.PIPE, stderr=web_server.PIPE,
-            universal_newlines=True, bufsize=0, cwd='/web')
+            universal_newlines=True, bufsize=0, cwd='/web',
+            env={**os.environ, 'WEB_DIR': '/web'})
         chdir.assert_not_called()
         self.assertEqual(popen.call_args.kwargs['cwd'], '/web')
         self.assertEqual([c.args for c in blocking.call_args_list], [(3, False), (4, False)])

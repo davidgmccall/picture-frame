@@ -1,6 +1,7 @@
 """Canvas layout and painting tests without a Tk window."""
 import unittest
 import time
+from tkinter import CENTER, NE, NW, SE, SW
 from unittest.mock import Mock, patch, call
 from test_support import make_display
 
@@ -13,7 +14,7 @@ class CanvasTests(unittest.TestCase):
 
     def test_collage_layouts(self):
         d, m = self.d, self.m
-        for n, expected in [(4, [(50, 40, m.NE), (50, 40, m.NW), (50, 40, m.SW), (50, 40, m.SE)]), (5, [(0, 0, m.NW), (100, 0, m.NE), (100, 80, m.SE), (0, 80, m.SW), (50, 40, m.CENTER)])]:
+        for n, expected in [(4, [(50, 40, NE), (50, 40, NW), (50, 40, SW), (50, 40, SE)]), (5, [(0, 0, NW), (100, 0, NE), (100, 80, SE), (0, 80, SW), (50, 40, CENTER)])]:
             for count in range(n):
                 with self.subTest(n=n, count=count), patch.object(m.ImageTk, 'PhotoImage', side_effect=lambda x: x):
                     d.collage = dict(count=count, numImages=n, scale=.5)
@@ -32,8 +33,8 @@ class CanvasTests(unittest.TestCase):
 
     def test_partial_collage_layout(self):
         d, m = self.d, self.m
-        for n, scale, anchors in [(4, .5, (m.NE, m.NW)),
-                                  (5, .4, (m.NW, m.NE))]:
+        for n, scale, anchors in [(4, .5, (NE, NW)),
+                                  (5, .4, (NW, NE))]:
             with self.subTest(n=n), patch.object(m.ImageTk, 'PhotoImage', side_effect=lambda x: x):
                 d.collage = dict(count=0, numImages=n, scale=scale)
                 d.currentImages = [dict(resized=i, canvasID=i) for i in range(2)]
@@ -55,7 +56,7 @@ class CanvasTests(unittest.TestCase):
         d.currentImages = [dict(resized='photo')]
         with patch.object(m.ImageTk,'PhotoImage',return_value='tkphoto') as photo:
             d.createCanvasImages(50,40,100,80)
-            d.canvas.create_image.assert_called_once_with(50,40,image='tkphoto',anchor=m.CENTER)
+            d.canvas.create_image.assert_called_once_with(50,40,image='tkphoto',anchor=CENTER)
             d.setImage.assert_called_once_with(100,80,-1)
             d.canvas.reset_mock()
             d.setImage.return_value=False
@@ -73,6 +74,44 @@ class CanvasTests(unittest.TestCase):
             d.collage={}
             d.createCanvasImages(50,40,100,80)
             self.assertEqual(m.logException.call_count,2)
+
+    def test_collage_canvas_failure_stops_remaining_slots(self):
+        d, m = self.d, self.m
+        d.collage = dict(count=0, numImages=4, scale=.5)
+        d.currentImages = [dict(resized=object(), canvasID=i) for i in range(4)]
+        error = RuntimeError('canvas unavailable')
+        d.canvas.itemconfig.side_effect = error
+        with patch.object(m.ImageTk, 'PhotoImage') as photo:
+            d.createCanvasImages(50, 40, 100, 80)
+        d.setImage.assert_called_once_with(50, 40, -1)
+        photo.assert_called_once_with(d.currentImages[-1]['resized'])
+        d.canvas.coords.assert_called_once_with(3, 50, 40)
+        d.canvas.tag_raise.assert_not_called()
+        self.assertNotIn('canvasSource', d.currentImages[-1])
+        m.logException.assert_called_once_with(error, 'createCanvasImages: currentImages[-1] of #4')
+
+    def test_failed_replacement_retains_previous_photo_for_retry(self):
+        d, m = self.d, self.m
+        old_source, old_photo, new_source = object(), object(), object()
+        info = dict(resized=new_source, canvasID=7, canvas=old_photo,
+                    canvasSource=old_source, canvasAnchor=CENTER)
+        d.currentImages = [info]
+        d.collage = dict(count=-1)
+        error = RuntimeError('configuration failed')
+        d.canvas.itemconfig.side_effect = error
+        with patch.object(m.ImageTk, 'PhotoImage') as factory:
+            d.createCanvasImages(50, 40, 100, 80)
+            self.assertIs(info['canvas'], old_photo)
+            self.assertIs(info['canvasSource'], old_source)
+            self.assertEqual(info['canvasID'], 7)
+            d.canvas.tag_raise.assert_not_called()
+            m.logException.assert_called_once_with(error, 'createCanvasImages: currentImages[-1] of #1')
+            d.canvas.itemconfig.side_effect = None
+            d.createCanvasImages(50, 40, 100, 80)
+            self.assertEqual(factory.call_args_list, [call(new_source), call(new_source)])
+            self.assertIs(info['canvasSource'], new_source)
+            self.assertIs(info['canvas'], factory.return_value)
+            d.canvas.tag_raise.assert_called_once_with(7)
 
     def test_reuse_photo_until_source_changes(self):
         d, m = self.d, self.m
@@ -92,11 +131,11 @@ class CanvasTests(unittest.TestCase):
             d.createCanvasImages(60, 45, 100, 80)
             self.assertEqual(photo.call_args_list, [call(source), call(replacement)])
             self.assertIs(d.currentImages[0]['canvasSource'], replacement)
-            d.canvas.itemconfig.assert_called_once_with(item, image=photo.return_value, anchor=m.CENTER)
+            d.canvas.itemconfig.assert_called_once_with(item, image=photo.return_value, anchor=CENTER)
             d.canvas.itemconfig.reset_mock()
             d.collage = dict(count=1, numImages=4, scale=.5)
             d.createCanvasImages(60, 45, 100, 80)
-            d.canvas.itemconfig.assert_called_once_with(item, image=photo.return_value, anchor=m.NW)
+            d.canvas.itemconfig.assert_called_once_with(item, image=photo.return_value, anchor=NW)
             self.assertEqual(photo.call_count, 2)
 
     def test_redraw_skips_paint_when_animation_waits(self):
@@ -122,6 +161,8 @@ class CanvasTests(unittest.TestCase):
         d.transitionImage='old'
         d.configuredAnimationDuration=m.ANIMATION_DURATION
         d.setInsideTemp=Mock()
+        d.showTime=True
+        d._growInfoPane=Mock()
         for name in ('timeLabel','dayLabel','dateLabel','outsideTempLabel','forecastLabel','forecastLabelIcon','minMaxLabel','sunriseLabel','sunsetLabel'):
             setattr(d,name,{'text': ''})
         d.forecastLabelIcon['image'] = ''
@@ -133,6 +174,7 @@ class CanvasTests(unittest.TestCase):
         d.sunrise=d.sunset=time.struct_time((2026,1,1,7,30,0,3,1,-1))
         d.paint()
         d.createCanvasImages.assert_called_once_with(50,40,102,82)
+        d._growInfoPane.assert_called_once_with()
         d.canvas.delete.assert_called_once_with(42)
         self.assertIsNone(d.idToDelete)
         self.assertIsNone(d.transitionImage)
@@ -165,8 +207,37 @@ class CanvasTests(unittest.TestCase):
         d.createCanvasImages.assert_not_called()
         d.canvas.winfo_height.return_value=80
         d.haveCurrentImage.return_value=False
+        d.showTime=False
+        d._growInfoPane.reset_mock()
+        d.paint()
+        d._growInfoPane.assert_not_called()
+        d.createCanvasImages.assert_not_called()
+
+    def test_paint_updates_information_when_canvas_too_small(self):
+        d = self.d
+        d.animate = False
+        d.paintCount = 0
+        d.canvas.winfo_width.return_value = 10
+        d.canvas.winfo_height.return_value = 80
+        d.haveCurrentImage = Mock(return_value=True)
+        d.createCanvasImages = Mock()
+        d.idToDelete = 42
+        d.showTime = False
+        d.setInsideTemp = Mock()
+        for name in ('timeLabel', 'dayLabel', 'dateLabel', 'outsideTempLabel',
+                     'forecastLabel', 'minMaxLabel'):
+            setattr(d, name, {'text': ''})
+        d.outsideTemp, d.forecast, d.minTemp, d.maxTemp = 50, 'Clear', 30, 60
+        d.forecastIcon = d.sunrise = d.sunset = None
         d.paint()
         d.createCanvasImages.assert_not_called()
+        d.canvas.delete.assert_not_called()
+        d.canvas.update_idletasks.assert_not_called()
+        d.haveCurrentImage.assert_not_called()
+        self.assertEqual(d.idToDelete, 42)
+        d.setInsideTemp.assert_called_once_with()
+        self.assertEqual(d.forecastLabel['text'], 'Clear')
+        self.assertEqual(d.outsideTempLabel['text'], '50°')
 
     def test_unchanged_label_text(self):
         from unittest.mock import MagicMock

@@ -21,22 +21,29 @@ secret_detection:
 python-tests:
   coverage: '/^TOTAL\s+.*\s+(\d+(?:\.\d+)?%)\s*$/'
   stage: test
-  image: python:3.13-bookworm
+  image: python:3.13-bookworm@sha256:24350ce1cdf71fde4eb3d42047cb2e822b461d9ec32308138e0fec7d450c4135
   before_script:
-    - apt-get update && apt-get install -y tk-dev nodejs
-    - python -m pip install -r requirements.txt -r requirements-dev.txt
+    - apt-get update && apt-get install -y tk-dev nodejs npm
+    - python -m unittest discover -s ci -p 'test_*.py' -v
+    - python ci/supply_chain.py check
+    - python ci/dependencies.py check
+    - python -m venv .venv
+    - export PATH="$CI_PROJECT_DIR/.venv/bin:$PATH"
+    - python ci/dependencies.py install --output ci-reports
+    - python ci/dependencies.py audit --output ci-reports
+    - python -m pip list --format=freeze > ci-reports/python-packages.txt
+    - cat ci-reports/python-packages.txt
     - >-
       python -I -c 'from importlib.metadata import version, requires; from source_monitor import SourceMonitor; assert version("dgm-source-monitor") == "1.0.0" and not requires("dgm-source-monitor"); print("Source Monitor 1.0.0 installed")'
   script:
-    - python -m coverage run -m unittest discover -s tests -v
-    - python -m coverage html
-    - python -m coverage xml
-    - python -m coverage report --fail-under=100
+    - bash ci/verify_python.bash
   artifacts:
     when: always
+    expire_in: 14 days
     paths:
       - htmlcov/
       - coverage.xml
+      - ci-reports/
     reports:
       coverage_report:
         coverage_format: cobertura
@@ -44,12 +51,11 @@ python-tests:
 
 javascript-tests:
   stage: test
-  image: node:22-bookworm
+  image: node:22-bookworm@sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844
   script:
-    - cd webserver
-    - npm ci
-    - bash -o pipefail -c 'npm run coverage | tee javascript-coverage.txt'
+    - bash ci/verify_javascript.bash
   artifacts:
     when: always
+    expire_in: 14 days
     paths:
-      - webserver/javascript-coverage.txt
+      - ci-reports/javascript/

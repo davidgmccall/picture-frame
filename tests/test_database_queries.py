@@ -1,9 +1,10 @@
 """Integration tests for picture queries using disposable SQLite files."""
 from contextlib import closing
 import datetime
+import sqlite3
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from test_support import load_database, temporary_root
 
 
@@ -86,8 +87,46 @@ class DatabaseQueryTests(unittest.TestCase):
             self.assertEqual(db.get_shown_index(p, row, (payload,)), db.get_shown_index(p, row))
         self.assertEqual(db.fetchone(p, 'select count(*) from pictures')[0], 4)
 
+    def test_literal_metacharacters_with_combined_filters(self):
+        db, p = self.db, self.path
+        name = "O'Brien') OR 1=1 --"
+        shown_path = "shown') OR 1=1 --.jpg"
+        review_path = 'review"?;--.jpg'
+        with db.Connection(p, copy=False, import_db=False) as conn:
+            conn.execute('insert into person values (?,?)', (2, name))
+            for picture_id in (2, 3, 4):
+                conn.execute('insert into people(person_id,picture_id) values (?,?)',
+                             (2, picture_id))
+            conn.execute('update pictures set path=? where id=2', (shown_path,))
+            conn.execute('update pictures set path=? where id=3', (review_path,))
+
+        cutoff = datetime.datetime(2025, 3, 1)
+        db.assign_people([name])
+        self.assertEqual(self.ids(db.get_older_than(p, cutoff)), [2])
+        self.assertEqual(self.ids(db.get_this_day(p, cutoff, 1, 2)), [2])
+        self.assertEqual(db.get_this_day(p, cutoff, 1, 1), [])
+        row, count = db.choose_older_than(p, cutoff, lambda n: (0, str(n)))
+        self.assertEqual((row['id'], count), (2, '1'))
+        db.assign_people([name, 'Alice'])
+        self.assertEqual(db.get_num_displayed(p), 2)
+        # The history query binds people before paths, despite the other
+        # exclusion queries binding paths before people.
+        self.assertEqual(db.get_num_displayed(p, (shown_path, 'absent?')), 1)
+        self.assertEqual(db.get_num_displayed(p, (shown_path, review_path)), 0)
+        self.assertEqual(db.get_shown_index(p, row, (review_path, 'absent?')), 1)
+
+        db.IN_REVIEW = True
+        review_row = db.get_by_id(p, 3)
+        self.assertEqual(db.get_num_displayed(p), 2)
+        self.assertEqual(db.get_num_displayed(p, (review_path, 'absent?')), 1)
+        self.assertEqual(db.get_num_displayed(p, (review_path, '4')), 0)
+        self.assertEqual(db.get_shown_index(p, review_row), 2)
+        self.assertEqual(db.get_shown_index(p, review_row, ('4', 'absent?')), 1)
+        self.assertEqual(db.get_by_id(p, 2)['path'], shown_path)
+        self.assertEqual(db.get_by_id(p, 3)['path'], review_path)
+        self.assertEqual(db.fetchone(p, 'select count(*) from pictures')[0], 4)
+
     def test_selection_indexes_migrate_existing_database(self):
-        import sqlite3
         cutoff = datetime.datetime(2025, 3, 1)
         with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute('DROP INDEX pictures_anniversary_idx')
@@ -106,7 +145,6 @@ class DatabaseQueryTests(unittest.TestCase):
         self.assertEqual(self.ids(self.db.get_older_than(self.path, cutoff)), [2])
 
     def test_navigation_indexes_migrate_existing_database(self):
-        import sqlite3
         with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute('DROP INDEX pictures_history_idx')
             conn.execute('DROP INDEX pictures_review_idx')
@@ -123,7 +161,6 @@ class DatabaseQueryTests(unittest.TestCase):
         self.assertEqual(self.db.home(self.path, None)['id'], 4)
 
     def test_existing_schema_skips_initialization(self):
-        from unittest.mock import patch
         with patch.object(self.db.Connection, '_initialize_schema') as initialize:
             with self.db.Connection(self.path, copy=False, import_db=False) as conn:
                 self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 4)
@@ -140,7 +177,7 @@ class DatabaseQueryTests(unittest.TestCase):
             db.assign_people(people)
             rows = db.get_older_than(p, cutoff)
             for offset, expected in enumerate(rows):
-                row, name = db.choose_older_than(p, cutoff, lambda count: (offset, str(count)))
+                row, name = db.choose_older_than(p, cutoff, lambda count, offset=offset: (offset, str(count)))
                 self.assertEqual(tuple(row), tuple(expected))
                 self.assertEqual(name, str(len(rows)))
             if not rows:
@@ -181,6 +218,7 @@ class DatabaseQueryTests(unittest.TestCase):
         m = load_display()
         m.picturesDB5 = self.db
         d = m.Display.__new__(m.Display)
+        d.webServerProcess = None
         d.home = Mock()
         d.setAnimation = Mock()
         d.reviewDoNotShowImages()
@@ -235,6 +273,29 @@ class DatabaseQueryTests(unittest.TestCase):
         db.IN_REVIEW = True
         self.assertEqual(db.get_num_displayed(p, ("3",)), 1)
 
+    def test_exclusion_parameter_order_and_query_boundary(self):
+        db, p = self.db, self.path
+        row = db.get_by_id(p, 2)
+        people = ("O'Brien", "other")
+        paths = ("a' --.jpg", "b?.jpg")
+        db.assign_people(people)
+        with patch.object(db, 'fetchone', return_value=(3,)) as fetch:
+            for review in (False, True):
+                db.IN_REVIEW = review
+                self.assertEqual(db.get_num_displayed(p, paths), 3)
+                _, sql, params = fetch.call_args.args
+                self.assertEqual(params, paths + people if review else people + paths)
+                self.assertEqual(sql.count('?'), len(params))
+                for value in params:
+                    self.assertNotIn(value, sql)
+                if not review:
+                    self.assertLess(sql.index('limit 99'), sql.index('path not in'))
+                self.assertEqual(db.get_shown_index(p, row, paths), 3)
+                _, sql, params = fetch.call_args.args
+                stamp = row['timestamp' if review else 'lastShownTS']
+                self.assertEqual(params, (stamp,) + paths + people)
+                self.assertEqual(sql.count('?'), len(params))
+
     def test_history_limit(self):
         db, p = self.db, self.path
         with db.Connection(p, copy=False, import_db=False) as conn:
@@ -282,7 +343,6 @@ class DatabaseQueryTests(unittest.TestCase):
             self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 5)
 
     def test_merge_failure_rolls_back_entire_batch(self):
-        import sqlite3
         db, p = self.db, self.path
         source = str(Path(p).with_name('import.db'))
         with db.Connection(source, copy=False, import_db=False) as conn:

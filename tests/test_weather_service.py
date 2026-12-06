@@ -1,5 +1,7 @@
 import json
 import tempfile
+import traceback
+import requests
 import unittest
 from datetime import datetime
 from urllib.parse import urlsplit, parse_qs
@@ -32,6 +34,28 @@ class WeatherTests(unittest.TestCase):
         self.assertEqual(parse_qs(url.query), {'lat': ['12.5'], 'lon': ['-45.6'],
                          'exclude': ['hourly,minutely'], 'units': ['metric'], 'appid': ['test+key']})
         self.assertEqual(get.call_args.kwargs, {'timeout': 10, 'allow_redirects': False})
+
+    @patch('openweather.client.requests.get')
+    def test_request_failures_do_not_disclose_api_key(self, get):
+        key = 'fixture+private'
+        url = weather.WEATHER_URL + '?appid=fixture%2Bprivate'
+        response = requests.Response()
+        response.status_code = 401
+        response.url = url
+        response.reason = 'Unauthorized'
+        for failure in (requests.ConnectionError('Failed: ' + url), None):
+            get.side_effect = failure
+            get.return_value.__enter__.return_value = response
+            try:
+                weather.fetch_weather(api_key=key, latitude=0, longitude=0, units='metric')
+            except RuntimeError as exc:
+                report = ''.join(traceback.format_exception(exc))
+                self.assertIn('Weather request failed', report)
+                self.assertNotIn('fixture%2Bprivate', report)
+                self.assertNotIn('fixture+private', report)
+                self.assertTrue(exc.__suppress_context__)
+            else:
+                self.fail('Expected sanitized request failure')
 
     @patch('openweather.client.requests.get')
     def test_icon(self, get):

@@ -32,29 +32,37 @@ class EnvInterpolation(configparser.BasicInterpolation):
         value = re.sub(r'\$\{([^}]+)\}',
                        lambda m: defaults.get(m[1].lower(), m[0]), value)
         value = os.path.expandvars(value)
-        lowered = value.lower()
-        if lowered in ('true', 'yes', 't', 'y'):
-            return True
-        if lowered in ('false', 'no', 'f', 'n'):
-            return False
-        if lowered == 'none':
-            return None
-        if re.fullmatch(r'[-+]?\d+', value):
-            return int(value)
-        if re.fullmatch(r'[-+]?\d+\.\d*', value):
-            return float(value)
-        if value.startswith('[') and value.endswith(']'):
-            return ast.literal_eval(value)
-        if re.search(r'\d+\s*\*\s*\d+', value):
-            return _arithmetic(ast.parse(value, mode='eval').body)
-        option = option.lower()
-        is_dir = option.endswith('_dir')
-        if value and (is_dir or option.endswith('_file')):
-            if is_dir and not value.endswith('/'):
-                value += '/'
-            value = re.sub(r'/{2,}', '/', value)
-            value = next(iter(glob.glob(value)), value)
-        return value
+        return _convert_value(option, value)
+
+
+def _convert_value(option, value):
+    lowered = value.lower()
+    if lowered in ('true', 'yes', 't', 'y'):
+        return True
+    if lowered in ('false', 'no', 'f', 'n'):
+        return False
+    if lowered == 'none':
+        return None
+    if re.fullmatch(r'[-+]?\d+', value):
+        return int(value)
+    if re.fullmatch(r'[-+]?\d+\.\d*', value):
+        return float(value)
+    if value.startswith('[') and value.endswith(']'):
+        return ast.literal_eval(value)
+    if re.search(r'\d+\s*\*\s*\d+', value):
+        return _arithmetic(ast.parse(value, mode='eval').body)
+    return _expand_path(option, value)
+
+
+def _expand_path(option, value):
+    option = option.lower()
+    is_dir = option.endswith('_dir')
+    if value and (is_dir or option.endswith('_file')):
+        if is_dir and not value.endswith('/'):
+            value += '/'
+        value = re.sub(r'/{2,}', '/', value)
+        value = next(iter(glob.glob(value)), value)
+    return value
 
 
 class EnvConfigParser(configparser.ConfigParser):

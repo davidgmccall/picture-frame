@@ -1,13 +1,13 @@
 """Exercise display labels, people selection and system callbacks headlessly."""
 import unittest
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import Mock, MagicMock, call, patch
 from test_support import make_display
 
 
 class DisplayRemainingTests(unittest.TestCase):
     def setUp(self):
         self.m, self.d = make_display()
-        m, d = self.m, self.d
+        d = self.d
         d.restartTS = 0
         d.screen = Mock()
         d.lastBorderColor = d.lastTextColor = 'white'
@@ -52,22 +52,39 @@ class DisplayRemainingTests(unittest.TestCase):
         d.people = {'Any': {'var': any_var}, 'A': {'var': m.BooleanVar(), 'menuIndex': 1}, 'B': {'var': m.BooleanVar(True), 'menuIndex': 2}}
         d.groups = {'Family': ['A']}
         d.peopleMenu = Mock()
-        d.peopleMenu.entrycget.return_value = ' Name'
+        labels = {1: '∙Alice', 2: ' Bob'}
+        d.peopleMenu.entrycget.side_effect = lambda index, key: labels[index]
+        def configure(index, *, label):
+            labels[index] = label
+        d.peopleMenu.entryconfigure.side_effect = configure
         m.picturesDB5 = Mock()
-        m.writeToWebServer = Mock()
+        d.writeToWebServer = Mock()
         self.assertEqual(d.getGroupNames(), ['Family'])
         self.assertEqual(d.getPeopleNames(), ['A', 'B'])
         d.assignGroup()
         m.picturesDB5.assign_people.assert_called_with(['A'])
         self.assertFalse(d.people['B']['var'].get())
+        self.assertEqual(labels, {1: '∙Alice', 2: ' Bob'})
+        self.assertEqual(d.peopleMenu.mock_calls, [
+            call.entrycget(1, 'label'), call.entryconfigure(1, label=' Alice'),
+            call.entrycget(2, 'label'), call.entryconfigure(2, label=' Bob'),
+            call.entrycget(1, 'label'), call.entryconfigure(1, label='∙Alice'),
+        ])
+        d.peopleMenu.reset_mock()
         d.people['B']['var'].set(True)
         d.assign_people()
         self.assertEqual(any_var.get(), 'Other')
         m.picturesDB5.assign_people.assert_called_with(['A', 'B'])
+        self.assertEqual(labels, {1: '∙Alice', 2: '∙Bob'})
+        self.assertEqual(d.peopleMenu.mock_calls, [
+            call.entrycget(1, 'label'), call.entryconfigure(1, label='∙Alice'),
+            call.entrycget(2, 'label'), call.entryconfigure(2, label='∙Bob'),
+        ])
         any_var.set('Unknown')
         d.assignGroup()
         m.picturesDB5.assign_people.assert_called_with([])
-        self.assertEqual([c.args[0] for c in m.writeToWebServer.call_args_list], [
+        self.assertEqual(labels, {1: ' Alice', 2: ' Bob'})
+        self.assertEqual([c.args[0] for c in d.writeToWebServer.call_args_list], [
             's:selectedGroup=Family\n', 'a:selectedPeople=["A"]\n',
             's:selectedGroup=Other\n', 'a:selectedPeople=["A", "B"]\n',
             's:selectedGroup=Unknown\n', 'a:selectedPeople=[]\n',
@@ -84,14 +101,14 @@ class DisplayRemainingTests(unittest.TestCase):
             execute.assert_called_once_with(m.sys.executable, [m.sys.executable, m.os.path.abspath(m.__file__), '--nopushover', 'a/./b'])
         d.reboot()
         self.assertEqual(d._stop_display.call_args.kwargs['command'],
-                         ('/usr/bin/sudo', '/sbin/reboot', '--no-wall', 'now'))
+                         ('/sbin/reboot', '--no-wall', 'now'))
         d.shutdown()
         self.assertEqual(d._stop_display.call_args.kwargs['command'],
-                         ('/usr/bin/sudo', '/sbin/shutdown', '--no-wall', 'now'))
+                         ('/sbin/shutdown', '--no-wall', 'now'))
         d.editFrame = Mock()
         d.dateTimeFrame = Mock()
-        d.editFrameWidth = 100
         d.dateTimeFrameWidth = 200
+        d.dateTimeFrame.winfo_reqwidth.return_value = 250
         d.showTime = False
         d.toggleTimeDisplay()
         self.assertTrue(d.showTime)

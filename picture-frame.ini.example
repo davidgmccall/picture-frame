@@ -16,6 +16,7 @@ COLOR_BACKGROUND = True
 DEBUG = False
 DEFAULT_HOME_TODAY = False
 IMPORT_DIR = None
+; Minimum information-pane width in pixels; None uses automatic sizing (at least 200).
 INFO_PANE_WIDTH = None
 FRAME_DB = ${HOME}/.local/share/picture-frame/frame.db
 # Writable weather icon directory; solar GIFs here override bundled assets.
@@ -48,6 +49,14 @@ TRACE = False
 VIEW_DURATION = 30
 WAIT_SECS = 90
 WEB_DIR =
+; Optional web access protection. Blank bind/allowlist preserve LAN access.
+WEB_AUTH_ENABLED = False
+WEB_AUTH_USERNAME =
+WEB_AUTH_PASSWORD_FILE =
+WEB_BIND_ADDRESS =
+WEB_ALLOWED_HOSTS =
+; Exact HTTPS origin only when using a trusted reverse proxy.
+WEB_PUBLIC_ORIGIN =
 MMS_DIR = ${HOME}/.local/share/picture-frame/mms/
 TEXT_RECIPIENTS = {}
 TEXT_DEFAULT_RECIPIENT =

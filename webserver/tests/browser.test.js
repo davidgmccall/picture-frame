@@ -26,6 +26,13 @@ function harness() {
     calls.push(url); requests.push({url, options});
     if (gate) { const wait = gate; gate = null; await wait; }
     assert.equal(options.cache, 'no-store');
+    if (url === '/curHash') {
+      assert.equal(options.method, 'GET');
+      assert.equal(options.headers, undefined);
+    } else {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers['X-Frame-Command'], '1');
+    }
     if (fail) { fail = false; return {ok: false, status: 503}; }
     if (url === '/start') state.running = true;
     if (url === '/stop') state.running = false;
@@ -210,5 +217,6 @@ test('control state follows running, visibility and remaining time', async () =>
     assert.equal(request.url, '/' + id);
     assert.equal(request.options.method, 'POST');
     assert.equal(request.options.headers['X-Frame-Power'], 'confirmed');
+    assert.equal(request.options.headers['X-Frame-Command'], '1');
   }
 });

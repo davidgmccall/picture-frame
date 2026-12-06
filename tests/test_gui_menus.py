@@ -21,6 +21,7 @@ class MenuTests(unittest.TestCase):
         self.assertIs(result, gui_menus.getAnimationMenu(display, Mock(), Mock()))
         menu.assert_called_once()
         display.setAnimation.assert_called_once_with(display.animate)
+        display.setAllowCollage.assert_called_once_with(display.allowCollage)
 
     def test_mouse_release_cancels(self):
         display = Mock(menuJob='job')
@@ -57,7 +58,7 @@ class MenuTests(unittest.TestCase):
     @patch('pictureframe.gui_menus.Menu')
     def test_menu_commands_and_cache(self, menu):
         for name, methods, args in [
-            ('Animation', ['toggleAnimation','next','prior','home','end','queryViewDuration','forceCollage'], ()),
+            ('Animation', ['toggleAnimation','next','prior','home','end','queryViewDuration','forceCollage','toggleCollage'], ()),
             ('Repeats', ['queryBrightnessNight','queryRepeatsNight','queryRepeatsWeekday','toggleHomeToday'], ()),
             ('Image', ['queryToggleShown','rotateM90','rotate90','rotate180','reviewDoNotShowImages'], ()),
             ('Text', ['sendText']*3, ({'One':'111','Two':'222','Three':'333'},)),
@@ -72,7 +73,7 @@ class MenuTests(unittest.TestCase):
                 menu.assert_called_once()
                 calls = result.add_command.call_args_list
                 self.assertEqual(len(calls), len(methods))
-                for call, method in zip(calls, methods):
+                for call, method in zip(calls, methods, strict=True):
                     call.kwargs['command']()
                     if name != 'Text':
                         getattr(display, method).assert_called_once_with()
@@ -93,6 +94,7 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(display.people['dan']['menuIndex'], 4)
         self.assertEqual([c.kwargs['label'] for c in result.add_cascade.call_args_list], ['  A⋯C','  D⋯D'])
         stringvar.return_value.set.assert_called_once_with('Any')
+        self.assertEqual(booleanvar.call_count, 5)
         self.assertEqual([c.args[0] for c in write.call_args_list], ['a:groupNames=["Family"]\n', 'a:peopleNames=["alice", "bob"]\n'])
 
     def test_mouse_guards_and_replacement(self):

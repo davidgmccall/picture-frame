@@ -69,7 +69,7 @@ class RemainingTests(unittest.TestCase):
         cs.AccountApi = Mock()
         cs.AccountApi.return_value.account_get.return_value = repr({'data': {'balance': 1}})
         with patch.dict(sys.modules, {'imgbbpy': img, 'twilio': twilio, 'twilio.rest': rest, 'clicksend_client': cs}):
-            result = send_picture('image.jpg', '123', 'title', logger=Mock(), **dict(zip(('imgbb_api_key', 'twilio_account_sid', 'twilio_auth_token', 'twilio_msg_svc_id', 'clicksend_username', 'clicksend_password'), ('key', 'sid', 'token', 'svc', 'user', 'pass'))))
+            result = send_picture('image.jpg', '123', 'title', logger=Mock(), **dict(zip(('imgbb_api_key', 'twilio_account_sid', 'twilio_auth_token', 'twilio_msg_svc_id', 'clicksend_username', 'clicksend_password'), ('key', 'sid', 'token', 'svc', 'user', 'pass'), strict=True)))
         self.assertEqual(result, '(T)')
         img.SyncClient.assert_called_once_with('key')
         rest.Client.assert_called_once_with('sid', 'token')

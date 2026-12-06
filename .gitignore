@@ -251,3 +251,6 @@ webserver/cur.eps
 /picture-frame.bash.*.bak
 /*.tar.gz
 /*.tgz
+
+# Generated CI installation and vulnerability reports
+/ci-reports/

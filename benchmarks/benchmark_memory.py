@@ -38,7 +38,8 @@ def run_case(case):
         else:
             count = int(case[-1])
             originals = [image] + [Image.new('RGBA', image.size, 'steelblue') for _ in range(count - 1)]
-            resized = [image_processing.resize_for_display(item, 960, 720) for item in originals]
+            # Keep every resized image alive through the peak measurement.
+            _resized = [image_processing.resize_for_display(item, 960, 720) for item in originals]
         peak = peak_mib()
         print(f'{case:16s} {baseline:10.1f} {peak:10.1f} {peak-baseline:10.1f}')
 

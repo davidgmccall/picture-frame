@@ -19,7 +19,7 @@ class DatabaseTests(unittest.TestCase):
         db = MagicMock()
         conn = db.return_value.__enter__.return_value
         conn.fetchone.return_value = {'id': 7}
-        ns = load_functions('picturesDB5.py', {'_update_picture', 'update_rotation', 'update_show', 'update_last_shown_ts'}, {'Connection': db, '_database_lock': threading.RLock(), 'log_exception': Mock()})
+        ns = load_functions('picturesDB5.py', {'_run_locked', '_update_picture', 'update_rotation', 'update_show', 'update_last_shown_ts'}, {'Connection': db, '_database_lock': threading.RLock(), 'log_exception': Mock()})
         for method, field, value in [('update_rotation', 'rotation', 90), ('update_show', 'show', False), ('update_last_shown_ts', 'lastShownTS', None)]:
             with self.subTest(method=method):
                 self.assertEqual(ns[method]('db', 7, value), {'id': 7})

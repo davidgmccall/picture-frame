@@ -9,6 +9,7 @@ class CollageMemoryTests(unittest.TestCase):
     def test_original_retained_for_resize_and_cancel(self):
         m = load_display()
         d = m.Display.__new__(m.Display)
+        d.webServerProcess = None
         import threading
         d.varLock = threading.RLock()
         d.currentImages = []

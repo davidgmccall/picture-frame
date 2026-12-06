@@ -8,7 +8,7 @@
   let loadingTimer, imageLoading = false;
   const arraysEqual = (a, b) => a !== null && a.length === b.length && a.every((v, i) => v === b[i]);
 
-  async function request(url, options = {}) {
+  async function request(url, options) {
     const response = await fetch(url, {cache: 'no-store', ...options});
     if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
     return response.json();
@@ -78,7 +78,7 @@
 
   // Serialize polling and commands so older responses cannot overwrite newer ones.
   let pending = Promise.resolve();
-  function enqueue(url, spinner = false, options) {
+  function enqueue(url, spinner = false, options = {method: 'POST', headers: {'X-Frame-Command': '1'}}) {
     pending = pending.then(async () => {
       if (spinner) loading(true);
       try {
@@ -90,7 +90,7 @@
     return pending;
   }
   async function poll() {
-    await enqueue('/curHash');
+    await enqueue('/curHash', false, {method: 'GET'});
     setTimeout(poll, 2000);
   }
   byId('names').addEventListener('change', event => {
@@ -109,7 +109,7 @@
   for (const id of ['reboot', 'shutdown']) {
     byId(id).addEventListener('click', () => {
       if (window.confirm(`${id === 'reboot' ? 'Reboot' : 'Shut down'} the picture-frame computer?`)) {
-        enqueue('/' + id, false, {method: 'POST', headers: {'X-Frame-Power': 'confirmed'}});
+        enqueue('/' + id, false, {method: 'POST', headers: {'X-Frame-Command': '1', 'X-Frame-Power': 'confirmed'}});
       }
     });
   }

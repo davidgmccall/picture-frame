@@ -47,6 +47,60 @@ class DatabaseProcessingTests(unittest.TestCase):
             self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 1001)
         db.logger.info.assert_called_once_with('Processed #1000 files')
 
+    def test_scan_subject_filtering_and_empty_rescan(self):
+        db = self.db
+        local_dir = str(self.root) + '/'
+        filename = local_dir + '2025-01-02_03-04-05.jpg'
+        namespace = 'http://purl.org/dc/elements/1.1/'
+        ignored = [('dc:subject[1]', 'People'),
+                   ('dc:subject[2]', 'Photo Stream'),
+                   ('dc:subject[3]', 'please IGNORE me'),
+                   ('dc:title', 'Not a subject')]
+        subjects = ignored + [('dc:subject[4]', 'Bob'),
+                              ('dc:subject[5]', 'A & B'),
+                              ('dc:subject[6]', 'A&B'),
+                              ('dc:subject[7]', 'Backcountry2013')]
+        old_json = {'doNotShow': {}, 'rotate': {filename.replace(local_dir, ''): 90}}
+        rules = db._person_name_rules({})
+        with db.Connection(str(self.root / 'subjects.db'), copy=False, import_db=False) as conn:
+            @contextmanager
+            def connection():
+                yield conn
+
+            for metadata, expected in ((subjects, ['A&B', 'Backcountry2013', 'Bob']),
+                                       (ignored, ['A&B', 'Backcountry2013', 'Bob']),
+                                       ([('dc:subject[1]', 'Bob'), ('dc:subject[2]', 'Carol')], ['Bob', 'Carol'])):
+                with self.subTest(metadata=metadata), patch.object(db, 'find_files', return_value=iter([filename])), patch.object(db, 'file_to_dict', return_value={namespace: metadata}):
+                    self.assertEqual(db._scan_files(local_dir, re.compile(r'.*\.jpg$'),
+                                                   old_json, connection, rules), 1)
+                self.assertEqual([row[0] for row in conn.fetchall(
+                    'select name from people join person on person.id=people.person_id order by name')], expected)
+                # Rescans preserve the stored rotation and visibility of an existing picture.
+                self.assertEqual(tuple(conn.fetchone('select rotation,show from pictures')), (90, 0))
+                self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 1)
+
+    def test_scan_filters_before_opening_connection(self):
+        db = self.db
+        local_dir = str(self.root) + '/'
+        filenames = ['./.hidden.jpg', './backup.jpg#', local_dir + 'notes.txt',
+                     local_dir + 'invalid.jpg', local_dir + 'valid.jpg']
+        opened = []
+        with db.Connection(str(self.root / 'filtered.db'), copy=False, import_db=False) as conn:
+            @contextmanager
+            def connection():
+                opened.append('open')
+                try:
+                    yield conn
+                finally:
+                    opened.append('close')
+
+            with patch.object(db, 'find_files', return_value=iter(filenames)), patch.object(db, 'file_to_dict', return_value={}) as read, patch.object(db, 'get_time_info', side_effect=[(None, None, None, None), (2025, 1, 2, datetime.datetime(2025, 1, 2))]):
+                self.assertEqual(db._scan_files(local_dir, re.compile(r'.*\.jpg$'),
+                                               {'doNotShow': {}, 'rotate': {}}, connection, db._person_name_rules({})), 1)
+            self.assertEqual([call.args[0] for call in read.call_args_list], filenames[-2:])
+            self.assertEqual(opened, ['open', 'close'])
+            self.assertEqual([row[0] for row in conn.fetchall('select path from pictures')], ['valid.jpg'])
+
     def test_background_import(self):
         db = self.db
         remote = self.root / 'remote.pictures.db'
@@ -137,6 +191,19 @@ class DatabaseProcessingTests(unittest.TestCase):
         for invalid in (None, {}, ['bad'], [[1, '', False]], [['a', 1, False]], [['a', '', 1]], [['[', '', False]], [['a', r'\2', False]]):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(db.ConfigurationError, 'Invalid PERSON_NAME_RULES'):
                 db._person_name_rules({'PERSON_NAME_RULES': invalid})
+
+    def test_subject_filtering_precedes_ordered_normalization(self):
+        db = self.db
+        rules = db._person_name_rules({'PERSON_NAME_RULES': [
+            ['^People$', 'Allowed', False], ['^Alice$', 'People', False],
+            ['^Bob$', 'Carol', False], ['^Carol$', 'Zed', False]]})
+        subjects = [('dc:subject[1]', 'People'), ('dc:subject[2]', 'Alice'),
+                    ('dc:subject[3]', 'Bob'), ('dc:subject[4]', 'Carol'),
+                    ('dc:subject[5]', 'IGNORE'), ('dc:title', 'Bob'),
+                    ('dc:subject[6]', 'people')]
+        self.assertEqual(db._scan_person_names({'http://purl.org/dc/elements/1.1/': subjects}, rules),
+                         ['People', 'Zed', 'people'])
+        self.assertEqual(db._scan_person_names({}, rules), [])
 
     def test_scanner(self):
         db = self.db

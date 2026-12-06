@@ -10,9 +10,15 @@ WEBSERVER_LOG_FILE and DEBUG settings; the log directory must exist and be writa
 Python starts `node frameweb.js` and publishes thumbnails in WEB_DIR.
 The root route serves frame.html rather than the missing index.html.
 
-The existing server exposes control and log endpoints without authentication;
-use only on a trusted network. Review authentication, static file exposure,
-and dependency security before broader deployment.
+The server exposes control and log endpoints without authentication by default.
+Optional Basic authentication, an IP bind address and an exact Host allowlist
+are documented in [web access security](../documentation/WEB-ACCESS-SECURITY.md).
+Use TLS or an encrypted connection when authenticating; do not expose port
+8000 to the internet. All commands now require POST and
+`X-Frame-Command: 1`; power controls also require `X-Frame-Power: confirmed`.
+See [current web command security](../documentation/WEB-COMMAND-SECURITY.md)
+for the current protocol and migration instructions. The phase notes below
+are historical and do not override the current protocol. Review the remaining network and deployment risks before broader deployment.
 The npm test script uses the native Node test runner. Initial integration smoke tests used the
 original supplied node_modules, not a fresh npm ci installation.
 

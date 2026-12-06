@@ -1,7 +1,7 @@
 """Headless tests for module-level callbacks and error reporting."""
 import unittest
 from unittest.mock import Mock, patch
-from test_support import load_display
+from test_support import load_display, make_display
 
 
 class DisplayErrorPathsTests(unittest.TestCase):
@@ -16,10 +16,10 @@ class DisplayErrorPathsTests(unittest.TestCase):
             self.assertIsInstance(report.call_args.args[0], TypeError)
 
     def test_web_write_failure(self):
-        m = load_display()
+        m, d = make_display()
         error = OSError('pipe closed')
         with patch.object(m.web_server, 'write_message', side_effect=error), patch.object(m, 'logException') as report:
-            m.writeToWebServer('message')
+            self.assertFalse(d.writeToWebServer('message'))
             report.assert_called_once_with(error)
 
     def test_event_and_exception_forwarding(self):

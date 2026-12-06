@@ -1,0 +1,11 @@
+[run]
+branch = True
+include =
+    */deploy-webserver.py
+    */pictureframe/deployment_filesystem.py
+    */pictureframe/deployment_dependencies.py
+    */pictureframe/deployment_backups.py
+
+[report]
+fail_under = 100
+show_missing = True

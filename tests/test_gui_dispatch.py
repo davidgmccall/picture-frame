@@ -10,6 +10,7 @@ class GuiDispatchTests(unittest.TestCase):
     def setUp(self):
         self.m = load_display()
         self.d = self.m.Display.__new__(self.m.Display)
+        self.d.webServerProcess = None
         self.d.guiRequests = SimpleQueue()
         self.d.threadQuit = False
 

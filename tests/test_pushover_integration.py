@@ -9,6 +9,7 @@ import tempfile
 import types
 import unittest
 from contextlib import ExitStack
+from datetime import datetime
 from unittest.mock import patch
 
 from pictureframe import push_notifications as notifications
@@ -18,7 +19,7 @@ class PushoverIntegrationTests(unittest.TestCase):
     def setUp(self):
         source = os.environ.get('PUSHOVER_TEST_SOURCE')
         if not source:
-            self.skipTest('Set PUSHOVER_TEST_SOURCE to the v1.0.0 pushover.py')
+            self.skipTest('Set PUSHOVER_TEST_SOURCE to the v1.0.0 or v1.1.0 pushover.py')
         stack = ExitStack()
         self.addCleanup(stack.close)
         home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -36,6 +37,8 @@ class PushoverIntegrationTests(unittest.TestCase):
         self.backend = importlib.util.module_from_spec(spec)
         stack.enter_context(patch.dict(sys.modules, {'pushover': self.backend, 'pushover_secrets': secrets}))
         spec.loader.exec_module(self.backend)
+        clock = stack.enter_context(patch.object(self.backend, 'datetime', wraps=datetime))
+        clock.now.return_value = datetime(2026, 1, 1, 12)
         stack.enter_context(patch.object(self.backend, 'PushOverUnbufferedLogger'))
         self.network = stack.enter_context(patch.object(self.backend.http.client, 'HTTPSConnection'))
         response = self.network.return_value.getresponse.return_value

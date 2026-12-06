@@ -110,3 +110,28 @@ class LoggerTests(unittest.TestCase):
         contents = self.path.read_text()
         self.assertIn('test_empty_trace_messages_use_caller_name>', contents)
         self.assertIn('test_empty_trace_messages_use_caller_name<', contents)
+
+    def test_caller_fields_and_trace_markers(self):
+        logger = UnbufferedLogger(self.path, DEBUG=True)
+        records = []
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+        handler = Capture()
+        self.log.addHandler(handler)
+
+        def caller():
+            logger.info('ordinary')
+            logger.startFunc('explicit')
+            logger.endFunc('explicit')
+
+        caller()
+        ordinary, start, end = records
+        self.assertEqual(ordinary.funcName, 'caller')
+        self.assertEqual(ordinary.pathname, __file__)
+        self.assertEqual(ordinary.filename, Path(__file__).name)
+        self.assertEqual(ordinary.levelname, 'INFO')
+        self.assertRegex(start.msg, r'^_+explicit>+$')
+        self.assertEqual(end.msg, start.msg.replace('>', '<'))
+        self.assertEqual(start.levelname, 'DEBUG')
+        self.assertEqual(end.levelname, 'DEBUG')

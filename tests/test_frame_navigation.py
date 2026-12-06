@@ -3,6 +3,7 @@ import ast
 from pathlib import Path
 import unittest
 from unittest.mock import Mock
+from pictureframe import photo_queries
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,7 +48,7 @@ class NavigationTests(unittest.TestCase):
         self.display.showCurrentImage.assert_called_once_with()
 
     def test_database_boundaries(self):
-        ns = load_functions('picturesDB5.py', {'prior', 'end', '_people_query', '_bind_people'}, dict(IN_REVIEW=False, PEOPLE=(), fetchone=Mock(return_value=None), fetchall=Mock(return_value=[]), get_shown_index=Mock()))
+        ns = load_functions('picturesDB5.py', {'prior', 'end'}, dict(photo_queries=photo_queries, IN_REVIEW=False, PEOPLE=(), fetchone=Mock(return_value=None), fetchall=Mock(return_value=[]), get_shown_index=Mock()))
         self.assertIsNone(ns['prior']('db', {'lastShownTS': 1}))
         ns['get_shown_index'].assert_not_called()
         self.assertIsNone(ns['end']('db', None))

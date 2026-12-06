@@ -24,3 +24,15 @@ def regular_offset(count):
     else:
         start, end, name = count // 2, count, "3rd/4rd quarter"
     return start + secrets.randbelow(end - start), name
+
+
+def home_repeat_window(now, night, weekday):
+    """Evaluate the legacy repeat window without display state or clock access.
+
+    Preserve the existing inclusive morning and exclusive night boundaries,
+    including overlapping or reversed configured ranges.
+    """
+    if now.weekday() > 4:
+        return now.hour < night[0] and now.hour >= night[1]
+    return ((now.hour >= night[1] and now.hour <= weekday[0]) or
+            (now.hour >= weekday[1] and now.hour < night[0]))

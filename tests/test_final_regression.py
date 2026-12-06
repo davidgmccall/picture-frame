@@ -12,6 +12,7 @@ class FinalRegressionTests(unittest.TestCase):
     def setUp(self):
         self.m = m = load_display()
         self.d = m.Display.__new__(m.Display)
+        self.d.webServerProcess = None
         self.d.varLock = threading.RLock()
         m.picturesDB5 = Mock()
 

@@ -117,3 +117,39 @@ class ConfigTests(unittest.TestCase):
         for raw, default in [('bad', ''), ('null', ''), ('[]', ''), ('{"":"001"}', ''), ('{"One":123}', ''), ('{"One":""}', ''), ('{"One":"001"}', 'Unknown')]:
             with self.subTest(raw=raw), self.assertRaisesRegex(ConfigurationError, 'Invalid TEXT_RECIPIENTS'):
                 messaging_recipients({'TEXT_RECIPIENTS':raw, 'TEXT_DEFAULT_RECIPIENT':default})
+
+    def test_combined_required_errors_keep_order_and_hide_values(self):
+        self.ini.write_text('[host]\nWAIT_SECS=private-value\nNEW_IMAGE_STEPS=0\n')
+        with self.assertRaises(ConfigurationError) as cm:
+            self.load(('B', 'WAIT_SECS', 'A', 'NEW_IMAGE_STEPS'))
+        self.assertIn('missing options: B, A; invalid options: WAIT_SECS, NEW_IMAGE_STEPS', str(cm.exception))
+        self.assertNotIn('private-value', str(cm.exception))
+
+    def test_frame_settings_keep_live_section_and_independent_recipients(self):
+        import os
+        from unittest.mock import patch
+        from pictureframe.configuration import load_frame_settings
+        defaults = {key: '1' for key in FRAME_REQUIRED}
+        defaults.update(TEXT_RECIPIENTS='{"One":"001","Two":"002"}',
+                        TEXT_DEFAULT_RECIPIENT='Two',
+                        WEATHER_API_KEY='${PF_TEST_WEATHER_KEY}')
+        self.ini.write_text('[DEFAULT]\n' + ''.join(
+            f'{key}={value}\n' for key, value in defaults.items())
+            + '[host]\nVIEW_DURATION=7\n')
+        with patch.dict(os.environ, {'PF_TEST_WEATHER_KEY': 'first'}, clear=True):
+            first, recipients, default = load_frame_settings(self.script, 'host')
+            self.assertEqual(first['VIEW_DURATION'], 7)
+            self.assertEqual(first['WEATHER_API_KEY'], 'first')
+            self.assertEqual(os.environ['NEW_IMAGE_STEPS'], '1')
+            self.assertEqual(default, 'Two')
+            self.assertEqual(recipients, {'One': '001', 'Two': '002'})
+            os.environ['PF_TEST_WEATHER_KEY'] = 'second'
+            self.assertEqual(first['WEATHER_API_KEY'], 'second')
+            recipients['One'] = 'changed'
+            second, other, other_default = load_frame_settings(self.script, 'host')
+            self.assertIsNot(first, second)
+            self.assertEqual(other, {'One': '001', 'Two': '002'})
+            self.assertEqual(other_default, 'Two')
+            second['VIEW_DURATION'] = '9'
+            self.assertEqual(first['VIEW_DURATION'], 7)
+            self.assertEqual(second['VIEW_DURATION'], 9)

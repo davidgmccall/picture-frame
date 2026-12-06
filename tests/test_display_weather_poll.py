@@ -108,7 +108,7 @@ class WeatherPollTests(unittest.TestCase):
         m.START_WEBSERVER = False
         d.webServerProcessRestartCount = 2
         with patch.object(m.web_server, 'server_healthy') as healthy, \
-             patch.object(m, 'writeToWebServer') as write, \
+             patch.object(m.Display, 'writeToWebServer') as write, \
              patch.object(m.push_notifications, 'push_message') as push:
             d.checkWebServerFunc()
             healthy.assert_not_called()

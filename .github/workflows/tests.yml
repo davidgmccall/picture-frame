@@ -2,48 +2,61 @@ name: Tests
 on: [push, pull_request]
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
 jobs:
   python:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
           package-manager-cache: false
       - run: sudo apt-get update && sudo apt-get install -y tk-dev
-      - run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m unittest discover -s ci -p 'test_*.py' -v
+      - run: python ci/supply_chain.py check
+      - run: python ci/dependencies.py check
+      - run: |
+          python -m venv .venv
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - run: python ci/dependencies.py install --output ci-reports
+      - run: python ci/dependencies.py audit --output ci-reports
+      - run: python -m pip list --format=freeze | tee ci-reports/python-packages.txt
       - run: >-
           python -I -c 'from importlib.metadata import version, requires; from source_monitor import SourceMonitor; assert version("dgm-source-monitor") == "1.0.0" and not requires("dgm-source-monitor"); print("Source Monitor 1.0.0 installed")'
-      - run: python -m coverage run -m unittest discover -s tests -v
-      - run: python -m coverage html && python -m coverage xml && python -m coverage report --fail-under=100
-      - uses: actions/upload-artifact@v5
+      - run: bash ci/verify_python.bash
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
           name: python-coverage
           path: |
             htmlcov/
             coverage.xml
+            ci-reports/
+          retention-days: 14
   javascript:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: webserver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
           package-manager-cache: false
-      - run: npm ci
-      - run: |
-          set -o pipefail
-          npm run coverage | tee javascript-coverage.txt
-      - uses: actions/upload-artifact@v5
+      - run: bash ci/verify_javascript.bash
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
           name: javascript-coverage
-          path: webserver/javascript-coverage.txt
+          path: ci-reports/javascript/
+          retention-days: 14

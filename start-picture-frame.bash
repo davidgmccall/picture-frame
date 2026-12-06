@@ -11,8 +11,6 @@ if [[ ! -f picture-frame.py ]]; then
     printf 'Missing application: %s/picture-frame.py\n' "$PWD" >&2
     exit 1
 fi
-if [[ ! -r picture-frame.ini ]]; then
-    printf 'Missing or unreadable picture-frame.ini; configure it using picture-frame.ini.example.\n' >&2
-    exit 1
-fi
+# The Python entry point handles configuration validation; help needs no INI.
+export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$HOME/.cache/picture-frame/pycache/$(hostname)}"
 exec "$PYTHON" picture-frame.py "$@"

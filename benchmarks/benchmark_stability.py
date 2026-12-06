@@ -68,7 +68,7 @@ def main():
             cycle()
             if n % max(1, args.iterations // 4) == 0 or n == args.iterations:
                 last = sample(n)
-                peak = tuple(max(a, b) for a, b in zip(peak, last))
+                peak = tuple(max(a, b) for a, b in zip(peak, last, strict=True))
         print(f'Net RSS change: {last[0]-base[0]:+.2f} MiB; FD change: {last[1]-base[1]:+d}')
         print(f'Peak sampled RSS growth: {peak[0]-base[0]:+.2f} MiB; '
               f'peak FD growth: {peak[1]-base[1]:+d}; '

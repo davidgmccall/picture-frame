@@ -12,7 +12,7 @@ class DisplayNavigationTests(unittest.TestCase):
     def setUp(self):
         self.m, self.d = make_display()
         m, d = self.m, self.d
-        m.frameSendToWebServer = None
+
         d.setAnimation = Mock()
         d.cancelCollage = Mock()
         d.canvas = Mock()
@@ -37,7 +37,7 @@ class DisplayNavigationTests(unittest.TestCase):
             m.COLOR_BACKGROUND = True
             Image.new('RGB', (40, 20), 'red').save(Path(directory)/'photo.png')
             (Path(directory)/'cur.png').touch()
-            with patch.object(m, 'writeToWebServer') as web:
+            with patch.object(m.Display, 'writeToWebServer') as web:
                 self.assertTrue(d.openImage())
                 self.assertEqual(d.currentImage().size, (20, 40))
                 self.assertTrue((Path(directory)/'cur.png').exists())
@@ -50,6 +50,256 @@ class DisplayNavigationTests(unittest.TestCase):
             m.logger.warning.assert_called_with("Image unavailable: %s", str(Path(directory)/"missing.png"))
             d.currentImageData = None
             self.assertFalse(d.openImage())
+
+    def test_web_brightness_independent_of_display(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.COLOR_BACKGROUND = False
+            path = Path(directory) / 'photo.png'
+            published = Path(directory) / 'cur.png'
+            with Image.new('RGBA', (800, 400), (200, 120, 60, 255)) as source:
+                source.paste((10, 80, 160, 90), (0, 0, 100, 100))
+                source.save(path)
+                for thumbnail in (False, True):
+                    m.THUMBNAIL = thumbnail
+                    for factor in (1, 0.5, 0, 1.5):
+                        with self.subTest(thumbnail=thumbnail, factor=factor):
+                            d.lastSaved = None
+                            d.getBrightness.reset_mock()
+                            d.getBrightness.return_value = factor
+                            with source.rotate(90, expand=True) as neutral:
+                                expected = Path(directory) / 'expected.png'
+                                m.image_processing.save_web_picture(neutral, expected, thumbnail)
+                            with patch.object(m.image_processing, '_open_decoded', wraps=m.image_processing._open_decoded) as load:
+                                self.assertTrue(d.openImage())
+                                self.assertEqual(load.call_count, 1)
+                            d.getBrightness.assert_called_once_with()
+                            with Image.open(published) as actual, Image.open(expected) as reference:
+                                self.assertEqual(actual.size, reference.size)
+                                self.assertEqual(actual.tobytes(), reference.tobytes())
+                            self.assertEqual(d.currentImage().getpixel((200, 400)),
+                                             (int(200 * factor), int(120 * factor), int(60 * factor), 255) if factor <= 1 else (255, 180, 90, 255))
+            # A change in display brightness must not regenerate an unchanged web image.
+            with patch.object(m.image_processing, 'save_web_picture') as save:
+                d.getBrightness.return_value = 0.25
+                self.assertTrue(d.openImage())
+                save.assert_not_called()
+
+    def test_single_decode_ownership_and_publication_order(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.THUMBNAIL = m.COLOR_BACKGROUND = False
+            d.getBrightness.return_value = 0.3
+            d.currentImageData.update(year=2026, month=1, day=1)
+            with Image.new('RGBA', (40, 20), (200, 120, 60, 90)) as source:
+                source.save(Path(directory) / 'photo.png')
+            decode = m.image_processing._open_decoded
+            prepare = m.image_processing.prepare_picture
+            save = m.image_processing.save_web_picture
+            for enabled, unchanged in ((False, False), (True, True), (True, False)):
+                with self.subTest(enabled=enabled, unchanged=unchanged):
+                    m.START_WEBSERVER = enabled
+                    d.lastSaved = d.currentImageData if unchanged else None
+                    expected = 2 if enabled and not unchanged else 1
+                    raw = []
+                    def capture(filename, raw=raw):
+                        raw.append(decode(filename))
+                        return raw[-1]
+                    def publish(image, filename, thumbnail, raw=raw):
+                        self.assertEqual(len(d.currentImages), 1)
+                        self.assertEqual(d.currentImage().getpixel((0, 0)), (60, 36, 18, 90))
+                        with self.assertRaises(ValueError) as caught:
+                            raw[0].getpixel((0, 0))
+                        caught.exception.__traceback__ = None
+                        self.assertEqual(image.getpixel((0, 0)), (200, 120, 60, 90))
+                        return save(image, filename, thumbnail)
+                    with patch.object(m.image_processing, '_open_decoded', side_effect=capture) as load, \
+                         patch.object(m.image_processing, 'prepare_picture', wraps=prepare) as derive, \
+                         patch.object(m.image_processing, 'save_web_picture', side_effect=publish) as export:
+                        self.assertTrue(d.openImage())
+                        load.assert_called_once()
+                        self.assertEqual(derive.call_count, expected)
+                        self.assertEqual(export.call_count, expected - 1)
+                        m.logException.assert_not_called()
+                    with self.assertRaises(ValueError) as caught:
+                        raw[0].getpixel((0, 0))
+                    caught.exception.__traceback__ = None
+
+    def test_neutral_web_export_borrows_display_image(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.THUMBNAIL = m.COLOR_BACKGROUND = False
+            d.currentImageData.update(rotation=0, year=2026, month=1, day=1)
+            with Image.new('RGB', (40, 20), 'red') as source:
+                source.save(Path(directory) / 'photo.png')
+            raw = []
+            decode = m.image_processing._open_decoded
+            resize = d.setImage
+            save = m.image_processing.save_web_picture
+
+            def capture(filename):
+                raw.append(decode(filename))
+                return raw[-1]
+
+            def resize_after_release(*args, **kwargs):
+                with self.assertRaises(ValueError) as caught:
+                    raw[0].getpixel((0, 0))
+                caught.exception.__traceback__ = None
+                return resize(*args, **kwargs)
+
+            def publish(image, filename, thumbnail):
+                self.assertIs(image, d.currentImages[-1]['original'])
+                self.assertIsNone(d.lastSaved)
+                return save(image, filename, thumbnail)
+
+            with patch.object(m.image_processing, '_open_decoded', side_effect=capture) as load, \
+                 patch.object(d, 'setImage', side_effect=resize_after_release) as fit, \
+                 patch.object(m.image_processing, 'save_web_picture', side_effect=publish) as export:
+                self.assertTrue(d.openImage())
+                load.assert_called_once()
+                fit.assert_called_once()
+                export.assert_called_once()
+            m.logException.assert_not_called()
+            d.getBrightness.assert_called_once_with()
+            self.assertIs(d.lastSaved, d.currentImageData)
+            self.assertEqual(d.currentImages[-1]['original'].getpixel((0, 0)), (255, 0, 0, 255))
+            with Image.open(Path(directory) / 'cur.png') as actual:
+                self.assertEqual(actual.getpixel((0, 0)), (255, 0, 0, 255))
+
+    def test_dimmed_web_image_released_before_publication(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.THUMBNAIL = m.COLOR_BACKGROUND = False
+            d.currentImageData.update(rotation=0, year=2026, month=1, day=1)
+            d.getBrightness.return_value = 0.5
+            with Image.new('RGB', (40, 20), 'red') as source:
+                source.save(Path(directory) / 'photo.png')
+            web_images = []
+            save = m.image_processing.save_web_picture
+            replace = m.os.replace
+
+            def encode(image, filename, thumbnail):
+                self.assertIsNot(image, d.currentImages[-1]['original'])
+                web_images.append(image)
+                return save(image, filename, thumbnail)
+
+            def publish(source, destination):
+                self.assertIsNone(d.lastSaved)
+                with self.assertRaises(ValueError) as caught:
+                    web_images[0].getpixel((0, 0))
+                caught.exception.__traceback__ = None
+                return replace(source, destination)
+
+            with patch.object(m.image_processing, 'save_web_picture', side_effect=encode) as export, \
+                 patch.object(m.os, 'replace', side_effect=publish) as publish_file:
+                self.assertTrue(d.openImage())
+                export.assert_called_once()
+                publish_file.assert_called_once()
+            m.logException.assert_not_called()
+            d.getBrightness.assert_called_once_with()
+            self.assertIs(d.lastSaved, d.currentImageData)
+            self.assertEqual(d.currentImages[-1]['original'].getpixel((0, 0)), (127, 0, 0, 255))
+            with Image.open(Path(directory) / 'cur.png') as actual:
+                self.assertEqual(actual.getpixel((0, 0)), (255, 0, 0, 255))
+
+    def test_failed_display_preparation_does_not_prepare_web(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.COLOR_BACKGROUND = False
+            d.getBrightness.return_value = 0.3
+            with Image.new('RGB', (40, 20), 'red') as source:
+                source.save(Path(directory) / 'photo.png')
+            with patch.object(m.image_processing, 'prepare_picture', wraps=m.image_processing.prepare_picture) as prepare, \
+                 patch.object(m.image_processing, 'save_web_picture') as save, \
+                 patch.object(d, 'setImage', return_value=False):
+                self.assertFalse(d.openImage())
+                prepare.assert_called_once()
+                save.assert_not_called()
+            self.assertEqual(d.currentImages, [])
+            self.assertIsNone(d.lastSaved)
+
+    def test_dimmed_web_export_failure_preserves_display_and_retries(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.THUMBNAIL = m.COLOR_BACKGROUND = False
+            d.getBrightness.return_value = 0.5
+            d.currentImageData['rotation'] = 0
+            with Image.new('RGB', (40, 20), (200, 120, 60)) as source:
+                source.save(Path(directory) / 'photo.png')
+            published = Path(directory) / 'cur.png'
+            published.write_bytes(b'previous image')
+            with patch.object(m.image_processing, 'save_web_picture', side_effect=OSError('save failed')) as save:
+                self.assertTrue(d.openImage())
+                temporary = save.call_args.args[0]
+                with self.assertRaises(ValueError) as caught:
+                    temporary.getpixel((0, 0))
+                caught.exception.__traceback__ = None
+                self.assertIsNone(d.lastSaved)
+                self.assertEqual(published.read_bytes(), b'previous image')
+                self.assertEqual(d.currentImage().getpixel((0, 0)), (100, 60, 30, 255))
+            self.assertTrue(d.openImage())
+            with Image.open(published) as actual:
+                self.assertEqual(actual.getpixel((0, 0)), (200, 120, 60, 255))
+
+    def test_neutral_web_preparation_failure_does_not_publish_dimmed_image(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.THUMBNAIL = m.COLOR_BACKGROUND = False
+            d.getBrightness.return_value = 0.5
+            d.currentImageData['rotation'] = 0
+            with Image.new('RGB', (40, 20), (200, 120, 60)) as source:
+                source.save(Path(directory) / 'photo.png')
+            published = Path(directory) / 'cur.png'
+            published.write_bytes(b'previous image')
+            prepare = m.image_processing.prepare_picture
+            def fail_neutral(original, brightness, on_error):
+                factor = brightness()
+                if factor == 1:
+                    raise OSError('neutral preparation failed')
+                return prepare(original, lambda: factor, on_error)
+            with patch.object(m.image_processing, 'prepare_picture', side_effect=fail_neutral):
+                self.assertTrue(d.openImage())
+            self.assertIsNone(d.lastSaved)
+            self.assertEqual(published.read_bytes(), b'previous image')
+            self.assertEqual(d.currentImage().getpixel((0, 0)), (100, 60, 30, 255))
+            self.assertTrue(d.openImage())
+            with Image.open(published) as actual:
+                self.assertEqual(actual.getpixel((0, 0)), (200, 120, 60, 255))
+
+    def test_web_brightness_fallback_prepares_neutral_source(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.THUMBNAIL = m.COLOR_BACKGROUND = False
+            d.getBrightness.side_effect = ValueError('sensor')
+            with Image.new('RGB', (40, 20), 'red') as source:
+                source.save(Path(directory) / 'photo.png')
+            self.assertTrue(d.openImage())
+            d.getBrightness.assert_called_once_with()
+            with Image.open(Path(directory) / 'cur.png') as actual:
+                self.assertEqual(actual.getpixel((0, 0)), (255, 0, 0, 255))
 
     def test_missing_image_removal_guards(self):
         m, d = self.m, self.d
@@ -77,12 +327,12 @@ class DisplayNavigationTests(unittest.TestCase):
                 source.save(Path(directory) / 'photo.png')
             published = Path(directory) / 'cur.png'
             published.write_bytes(b'previous thumbnail')
-            with patch.object(m.os, 'replace', side_effect=OSError('publication failed')), patch.object(m, 'writeToWebServer') as web:
+            with patch.object(m.os, 'replace', side_effect=OSError('publication failed')), patch.object(m.Display, 'writeToWebServer') as web:
                 self.assertTrue(d.openImage())
                 self.assertEqual(published.read_bytes(), b'previous thumbnail')
                 self.assertIsNone(d.lastSaved)
                 self.assertFalse(any('imageWidth=' in c.args[0] or 'imageHeight=' in c.args[0] or 'imageFileSize=' in c.args[0] or 'imageHash=' in c.args[0] for c in web.call_args_list))
-            with patch.object(m, 'writeToWebServer'):
+            with patch.object(m.Display, 'writeToWebServer'):
                 self.assertTrue(d.openImage())
             with Image.open(published) as result:
                 self.assertEqual(result.size, (20, 40))
@@ -112,7 +362,7 @@ class DisplayNavigationTests(unittest.TestCase):
             m.logException.assert_not_called()
             m.logger.warning.assert_called_once()
             self.assertEqual(d.currentImages, [])
-            with patch.object(m.image_processing, 'load_picture', wraps=m.image_processing.load_picture) as load:
+            with patch.object(m.image_processing, '_open_decoded', wraps=m.image_processing._open_decoded) as load:
                 self.assertFalse(d.openImage())
                 load.assert_not_called()
                 with Image.new('RGB', (40, 20)) as source:
@@ -147,28 +397,37 @@ class DisplayNavigationTests(unittest.TestCase):
             d.currentImageData['rotation'] = 0
             d.collage = FOUR_COLLAGE.copy()
             d.collage['count'] = d.collage['numImages'] - 1
-            with patch.object(m, 'writeToWebServer'):
+            d.getBrightness.return_value = 0.5
+            with patch.object(m.Display, 'writeToWebServer'):
                 self.assertTrue(d.openImage())
                 first = d.currentImages[0]
-                self.assertTrue((Path(directory)/'cur.png').exists())
+                with Image.open(Path(directory)/'cur.png') as actual:
+                    self.assertEqual(actual.getpixel((0, 0)), (255, 0, 0, 255))
                 d.collage['count'] -= 1
+                with Image.new('RGB', (40, 20), 'blue') as source:
+                    source.save(Path(directory)/'second.png')
+                d.currentImageData = dict(d.currentImageData, id=2, path='second.png')
                 self.assertTrue(d.openImage())
                 self.assertEqual(len(d.currentImages), 2)
                 self.assertIs(d.currentImages[0], first)
                 self.assertEqual(d.currentImage().size, (40, 20))
+                self.assertEqual(d.currentImage().getpixel((0, 0)), (0, 0, 127, 255))
+                with Image.open(Path(directory)/'cur.png') as actual:
+                    self.assertEqual(actual.getpixel((0, 0)), (0, 0, 255, 255))
 
     def test_failed_preparation_preserves_previous_image(self):
         m, d = self.m, self.d
         with tempfile.TemporaryDirectory() as directory:
             m.LOCAL_DIR = directory
             m.START_WEBSERVER = m.COLOR_BACKGROUND = False
-            (Path(directory) / 'photo.png').touch()
+            with Image.new('RGB', (40, 20)) as source:
+                source.save(Path(directory) / 'photo.png')
             d.currentImageData['rotation'] = 0
             with Image.new('RGBA', (40, 20)) as old:
                 previous = [{'original': old, 'resized': old, 'canvasID': 1}]
                 d.currentImages = previous
                 new = Image.new('RGBA', (40, 20))
-                with patch.object(m.image_processing, 'load_picture', return_value=new), patch.object(d, 'setImage', return_value=False):
+                with patch.object(m.image_processing, 'prepare_picture', return_value=new), patch.object(d, 'setImage', return_value=False):
                     self.assertFalse(d.openImage())
                 self.assertIs(d.currentImages, previous)
                 d.canvas.delete.assert_not_called()
@@ -215,7 +474,7 @@ class DisplayNavigationTests(unittest.TestCase):
         d.showCurrentImage = Mock()
         m.FRAME_DB = 'frame.db'
         m.IMPORT_DIR = '/imports'
-        def rotate(db, ident, angle):
+        def rotate(_db, _ident, angle):
             return dict(d.currentImageData, rotation=angle)
         m.picturesDB5.update_rotation.side_effect = rotate
         for method, expected_angles in (
@@ -223,7 +482,7 @@ class DisplayNavigationTests(unittest.TestCase):
             ('rotateM90', (180, -90, 0, 90)),
             ('rotate180', (90, 180, -90, 0)),
         ):
-            for start, expected in zip((-90, 0, 90, 180), expected_angles):
+            for start, expected in zip((-90, 0, 90, 180), expected_angles, strict=True):
                 with self.subTest(method=method, start=start):
                     d.currentImageData['rotation'] = start
                     getattr(d, method)()

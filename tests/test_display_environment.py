@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from test_support import make_display
 
 
@@ -49,6 +49,87 @@ class EnvironmentTests(unittest.TestCase):
             d.sunset = None
             self.assertEqual(d.getBrightness(), 1)
 
+    def test_clock_policy_all_minutes_and_alternative_ranges(self):
+        m, d = self.m, self.d
+        m.lux_temp.valid = False
+        for start, end, sunset_hour, sunset_minute in [
+                (22, 6, 18, 30), (18, 6, 18, 30), (6, 22, 18, 30),
+                (12, 12, 0, 0), (24, 0, 23, 59)]:
+            d.brightnessNight = (start, end)
+            d.sunset = SimpleNamespace(tm_hour=sunset_hour, tm_min=sunset_minute)
+            with patch.object(m, 'datetime') as clock:
+                for hour in range(24):
+                    for minute in range(60):
+                        clock.now.return_value = datetime(2026, 1, 1, hour, minute)
+                        expected = (.2, 'NIGHT', 'NIGHTborder') if hour >= start or hour <= end else (
+                            (.6, 'EVENING', 'EVENINGborder') if (hour, minute) >= (sunset_hour, sunset_minute)
+                            else (1, 'DAY', 'DAYborder'))
+                        self.assertEqual(d.getBrightness(), expected[0])
+                        self.assertEqual((d.lastTextColor, d.lastBorderColor), expected[1:])
+        m.lux_temp.get_lux.assert_not_called()
+        m.add_lux.assert_not_called()
+
+    def test_ambient_policy_boundaries_and_sampling_order(self):
+        m, d = self.m, self.d
+        events = []
+        m.lux_temp.get_lux.side_effect = lambda: events.append('sample') or lux
+        m.add_lux.side_effect = lambda value: events.append(('record', value))
+        with patch.object(m, 'datetime') as clock:
+            for night, evening in [(10, 50), (10, 10), (50, 10)]:
+                m.LUX_NIGHT, m.LUX_EVENING = night, evening
+                for lux in [-float('inf'), -1, 9.99, 10, 10.01, 49.99, 50, 50.01, float('inf'), float('nan')]:
+                    events.clear()
+                    expected = (.2, 'NIGHT') if lux <= night else ((.6, 'EVENING') if lux <= evening else (1, 'DAY'))
+                    self.assertEqual(d.getBrightness(), expected[0])
+                    self.assertEqual((d.lastTextColor, d.lastBorderColor), (expected[1], expected[1]+'border'))
+                    self.assertEqual(events, ['sample', ('record', lux)])
+            clock.now.assert_not_called()
+            m.add_lux.side_effect = OSError('recording failed')
+            self.assertEqual(d.getBrightness(), 1)
+            self.assertEqual(d.brightnessExceptionCount, 1)
+            clock.now.assert_not_called()
+
+    def test_sensor_precedence_and_failure_do_not_use_clock(self):
+        m, d = self.m, self.d
+        d.animate = False
+        d.sunset = None
+        m.lux_temp.get_lux.return_value = 5
+        with patch.object(m, 'datetime') as clock:
+            self.assertEqual(d.getBrightness(), .2)
+            m.lux_temp.get_lux.side_effect = OSError('sensor')
+            self.assertEqual(d.getBrightness(), 1)
+            self.assertEqual((d.lastTextColor, d.lastBorderColor), ('DAY', 'DAYborder'))
+            self.assertEqual(d.brightnessExceptionCount, 1)
+            m.lux_temp.get_lux.side_effect = None
+            self.assertEqual(d.getBrightness(), .2)
+            self.assertEqual(d.brightnessExceptionCount, 1)
+            clock.now.assert_not_called()
+
+    def test_brightness_widget_refresh_and_failure_state(self):
+        m, d = self.m, self.d
+        m.lux_temp.get_lux.return_value = 5
+        with patch.object(d, '_updateBrightnessWidgets') as update:
+            self.assertEqual(d.getBrightness(), .2)
+            update.assert_not_called()
+            d.showTime = True
+            self.assertEqual(d.getBrightness(), .2)
+            update.assert_not_called()
+            m.TEXT_COLOR_NIGHT = 'new text'
+            self.assertEqual(d.getBrightness(), .2)
+            update.assert_called_once_with(.2, 'new text', 'NIGHTborder')
+            update.reset_mock()
+            m.BORDER_COLOR_NIGHT = 'new border'
+            self.assertEqual(d.getBrightness(), .2)
+            update.assert_called_once_with(.2, 'new text', 'new border')
+            update.reset_mock()
+            d.animate = False
+            update.side_effect = RuntimeError('widget')
+            self.assertEqual(d.getBrightness(), 1)
+            update.assert_called_once_with(.2, 'new text', 'new border')
+            self.assertEqual((d.lastTextColor, d.lastBorderColor), ('DAY', 'DAYborder'))
+            self.assertEqual(d.brightnessExceptionCount, 1)
+            m.logException.assert_not_called()
+
     def test_solar_icon_override_and_bundled_defaults(self):
         m, d = self.m, self.d
         with TemporaryDirectory() as directory, patch.object(m, 'ICON_DIR', directory):
@@ -69,6 +150,7 @@ class EnvironmentTests(unittest.TestCase):
         m.lux_temp.get_lux.return_value = 5
         d.sunriseLabel, d.sunsetLabel, d.forecastLabelIcon = {}, {}, {}
         d.testLabel, d.testFrame = Mock(), Mock()
+        # Brightness updates discover these attributes via vars(self), including absent widgets.
         d.emptyLabel = d.emptyFrame = None
         d.forecastIconBytes = b"png"
         with patch.object(m.Image, 'open') as op, patch.object(m.ImageEnhance, 'Brightness'), patch.object(m.ImageTk, 'PhotoImage'):
@@ -90,6 +172,33 @@ class EnvironmentTests(unittest.TestCase):
             d.getBrightness()
             self.assertEqual(op.call_count, 5)
             self.assertGreaterEqual(m.logException.call_count, 2)
+
+    def test_brightness_widget_order_and_error_isolation(self):
+        m, d = self.m, self.d
+        d.sunsetLabel, d.sunriseLabel = MagicMock(), MagicMock()
+        calls = []
+        error = ValueError('first widget configuration')
+
+        def configure(**options):
+            calls.append(options)
+            if 'foreground' in options:
+                raise error
+
+        d.dualLabelFrame = Mock()
+        d.dualLabelFrame.config.side_effect = configure
+        d.absentLabel = None
+        d.laterFrame = Mock()
+        d.laterFrame.config.side_effect = lambda **options: calls.append(options)
+        d.unrelated = Mock()
+        with patch.object(m, 'ICON_DIR', '/fake/'), patch.object(d, '_brightnessIcon', return_value=object()):
+            d._updateBrightnessWidgets(.2, 'text', 'border')
+        self.assertEqual(calls, [
+            {'foreground': 'text'},
+            {'highlightbackground': 'border', 'highlightcolor': 'border'},
+            {'highlightbackground': 'border', 'highlightcolor': 'border'},
+        ])
+        m.logException.assert_called_once_with(error, 'attr=dualLabelFrame')
+        d.unrelated.config.assert_not_called()
 
     def test_brightness_failure(self):
         m, d = self.m, self.d

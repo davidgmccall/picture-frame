@@ -49,27 +49,7 @@ class AppFilter(logging.Filter):
             if func == "debug":
                 record.levelname = "DEBUG"
             if func in ("startFunc", "endFunc"):
-                b="_"
-                s=">"
-                e="<"
-                mtries=0
-                mainFrame=frame.f_back.f_back
-                while mainFrame and mtries<10:
-                    mainFrame = mainFrame.f_back
-                    mtries+=1
-                    b+="_"
-                    s+=">"
-                    e+="<"
-                if func == "startFunc":
-                    func=frame.f_back.f_code.co_name
-                    if record.msg != "":
-                        func=record.msg
-                    record.msg="%s%s%s"%(b,func,s)
-                if func == "endFunc":
-                    func=frame.f_back.f_code.co_name
-                    if record.msg != "":
-                        func=record.msg
-                    record.msg="%s%s%s"%(b,func,e)
+                func = self._format_trace(record, frame, func)
             if ( fn == __file__ and
                  re.match('^(info|warning|error|debug|exception|critical|print).*$',func) ):
                 frame = frame.f_back
@@ -85,6 +65,31 @@ class AppFilter(logging.Filter):
         record.lineno   = ln
         record.tid      = threading.get_ident() % 1000
         return True
+
+    @staticmethod
+    def _format_trace(record, frame, func):
+        b="_"
+        s=">"
+        e="<"
+        mtries=0
+        mainFrame=frame.f_back.f_back
+        while mainFrame and mtries<10:
+            mainFrame = mainFrame.f_back
+            mtries+=1
+            b+="_"
+            s+=">"
+            e+="<"
+        if func == "startFunc":
+            func=frame.f_back.f_code.co_name
+            if record.msg != "":
+                func=record.msg
+            record.msg="%s%s%s"%(b,func,s)
+        if func == "endFunc":
+            func=frame.f_back.f_code.co_name
+            if record.msg != "":
+                func=record.msg
+            record.msg="%s%s%s"%(b,func,e)
+        return func
 
 class UnbufferedLogger():
     logger = None

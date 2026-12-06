@@ -1,59 +1,77 @@
 #! /usr/bin/env python3
 
+import os
+import re
+import socket
+import sys
+
+
+def help_requested(arguments):
+    return any(re.match("^-*h(e(l(p)?)?)?.*$", arg) for arg in arguments)
+
+
+def show_help():
+    print("picture-frame.py [help] [--nopushover] [--no-auto-restart] [--no-deploy]")
+    sys.exit()
+
+
+# Select a host-local bytecode cache before importing application modules.
+# The environment carries the selected prefix across os.exec* restarts.
+if __name__ == "__main__":
+    if help_requested(sys.argv[1:]):
+        show_help()
+    sys.pycache_prefix = os.path.abspath(sys.pycache_prefix or os.path.join(
+        os.path.expanduser("~"), ".cache", "picture-frame", "pycache", socket.gethostname()))
+    os.environ["PYTHONPYCACHEPREFIX"] = sys.pycache_prefix
+
 import gc
-from contextlib import nullcontext
+from contextlib import closing, ExitStack, nullcontext
 import json
 from urllib.parse import parse_qs, urlsplit
 from io import BytesIO
 from datetime import datetime, timedelta
-import math
-import os
 import picturesDB5
 from pictureframe import push_notifications
 import secrets
-import re
 import signal
-import socket
-import sys
-# Required for fixed maintenance commands without a shell.
-import subprocess  # nosec B404
 import time
 import openweather as weather_service
 from pictureframe.picture_messaging import send_picture
 import threading
 from queue import SimpleQueue, Empty
 from tkinter import (ACTIVE, BOTH, BOTTOM, BooleanVar, CENTER, Canvas,
-                     DISABLED, Frame, HORIZONTAL, LEFT, Label, Menu, NE, NW,
-                     PanedWindow, RIGHT, SE, SW, TOP, Tk, YES)
+                     DISABLED, Frame, HORIZONTAL, LEFT, Label, Menu,
+                     PanedWindow, RIGHT, TOP, Tk, YES)
 import tkinter.font as tkFont
 from tkdialogs import ConfirmDialog, NumberDialog, TwoNumberDialog
-from pictureframe.display_utils import sizeof_fmt, imageHash, toAmPm
+from pictureframe.display_utils import (
+    sizeof_fmt, imageHash, toAmPm, ambient_brightness, clock_brightness,
+)
 from pytz import timezone
 from pictureframe import web_server
 from PIL import Image, ImageTk, ImageEnhance
 from pictureframe import photo_selection
 from pictureframe import image_processing
 from pictureframe import image_transitions
+from pictureframe import display_presentation
 from pictureframe import gui_menus
 from pictureframe import application_lifecycle
 from pictureframe.source_watch import SourceWatch
-from pictureframe.log_paths import fallback_log_path
 
 
-pi_dir=os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","pi"))
-sys.path.append(pi_dir)
+from pictureframe.optional_hardware import (
+    append_pi_module_path, load_environment_backend, create_sensor,
+)
 
-from pictureframe.configuration import ConfigurationError, FRAME_REQUIRED, load_config, messaging_recipients
-from pictureframe.optional_hardware import load_optional, create_sensor, noop
+append_pi_module_path(__file__)
 
-add_lux, add_temp, update_enviro_display = load_optional(
-    "enviro_display", "add_lux", "add_temp", "update_enviro_display")
-add_lux = add_lux or noop
-add_temp = add_temp or noop
-update_enviro_display = update_enviro_display or noop
-LuxTemp, = load_optional("lux_temp", "LuxTemp")
+from pictureframe.configuration import ConfigurationError, load_frame_settings, resolve_frame_paths
+
+add_lux, add_temp, update_enviro_display, LuxTemp = load_environment_backend()
 from unbuflogger import UnbufferedLogger, startEnd
-from pictureframe.diagnostics import ExceptionReporter, RuntimeHealthMonitor, WorkerHealthMonitor, log_config_value
+from pictureframe.diagnostics import (
+    ExceptionReporter, RuntimeHealthMonitor, WorkerHealthMonitor, publish_startup_settings,
+)
 
 os.environ['TZ'] = "America/Denver"
 time.tzset()
@@ -61,14 +79,12 @@ time.tzset()
 HOSTNAME = socket.gethostname()
 
 try:
-    config = load_config(__file__, HOSTNAME, FRAME_REQUIRED)
-    TEXT_RECIPIENTS, TEXT_DEFAULT_RECIPIENT = messaging_recipients(config[HOSTNAME])
+    settings, TEXT_RECIPIENTS, TEXT_DEFAULT_RECIPIENT = load_frame_settings(__file__, HOSTNAME)
 except ConfigurationError as exc:
     sys.exit(str(exc))
 
 START_DATE         = datetime.now()
 
-settings = config[HOSTNAME]
 ALLOW_COLLAGE          = settings["ALLOW_COLLAGE"]
 ALSO_STDOUT            = settings["ALSO_STDOUT"]
 ANIMATION_DURATION     = settings["ANIMATION_DURATION"] # ms
@@ -119,11 +135,7 @@ TWILIO_MSG_SVC_ID      = settings["TWILIO_MSG_SVC_ID"]
 CLICKSEND_USERNAME     = settings["CLICKSEND_USERNAME"]
 CLICKSEND_PASSWORD     = settings["CLICKSEND_PASSWORD"]
 
-if LOG_FILE and not os.path.exists(os.path.dirname(LOG_FILE)):
-    LOG_FILE = fallback_log_path("picture-frame.log")
-
-if TEMP_FILE and not os.path.exists(TEMP_FILE):
-    TEMP_FILE = None
+LOG_FILE, TEMP_FILE = resolve_frame_paths(LOG_FILE, TEMP_FILE)
 
 from pictureframe.collage_state import NO_COLLAGE, advance_slot
 
@@ -133,9 +145,6 @@ START_WEBSERVER    = (WEB_DIR and os.path.exists(WEB_DIR))
 lux_temp = create_sensor(LuxTemp, TEMP_FILE)
 
 
-frameReadFromWebServer = None
-frameReadErrorFromWebServer = None
-frameSendToWebServer = None
 logger=None
 
 
@@ -152,14 +161,6 @@ def logException(e, additional=None, pushOver=True):
     _exception_reporter.report(e, logger=logger, hostname=HOSTNAME,
                                filename=__file__, additional=additional,
                                notify=pushOver)
-
-
-def writeToWebServer(msg=None):
-    try:
-        return web_server.write_message(frameSendToWebServer, msg)
-    except Exception as e:
-        logException(e)
-        return False
 
 
 # decorator to reset the count down timer
@@ -188,9 +189,16 @@ def remainingSecs(start,now):
 
 
 class Display():
+    def writeToWebServer(self, msg=None):
+        try:
+            return web_server.write_message(getattr(self.webServerProcess, 'stdin', None), msg)
+        except Exception as e:
+            logException(e)
+            return False
+
     def resetRestartTS(self, e=None):
         self.restartTS = time.time()
-        writeToWebServer(f"i:start={int(self.restartTS)}\n")
+        self.writeToWebServer(f"i:start={int(self.restartTS)}\n")
 
     def uptime(self):
         if self.helpMenu:
@@ -247,6 +255,7 @@ class Display():
         self.currentImages = []
 
         self.collage = NO_COLLAGE.copy()
+        self.allowCollage = bool(ALLOW_COLLAGE)
         self.webServerProcess = webServerProcess
 
         self.threadQuit = False
@@ -324,7 +333,6 @@ class Display():
                              highlightcolor=self.lastBorderColor,
                              highlightthickness=4,
                              cursor='none')
-        self.editFrame.pack(side=TOP, fill=BOTH, expand=YES)
 
         self.canvas = Canvas(self.editFrame,
                              border=0,
@@ -342,7 +350,6 @@ class Display():
                                  highlightcolor=self.lastBorderColor,
                                  highlightthickness=4,
                                  cursor='none')
-        self.dateTimeFrame.pack(side=RIGHT)
         topFrame = Frame(self.dateTimeFrame,
                          background="black")
         topFrame.pack(side=TOP,pady=PAD_Y,padx=8)
@@ -448,26 +455,20 @@ class Display():
                                        text="icon")
         self.forecastLabelIcon.pack(fill=BOTH, expand=YES)
 
-        width=f.measure(self.dateLabel['text'])+20
-        self.editFrameWidth = rootPassed.winfo_screenwidth()-width
-        self.dateTimeFrameWidth = width
-        if self.showTime:
-            if INFO_PANE_WIDTH is not None:
-                minsize = int(INFO_PANE_WIDTH)
-            else:
-                minsize = 200
-            pw.add(self.editFrame, width=self.editFrameWidth)
-            pw.add(self.dateTimeFrame, width=self.dateTimeFrameWidth, minsize=minsize)
-        else:
-            pw.add(self.editFrame, width=self.editFrameWidth + self.dateTimeFrameWidth)
-            pw.add(self.dateTimeFrame, width=0, minsize=0)
+        # Measure the entire panel, including its nested labels, icons and padding.
+        self.dateTimeFrame.update_idletasks()
+        minimum = int(INFO_PANE_WIDTH) if INFO_PANE_WIDTH is not None else 200
+        self.dateTimeFrameWidth = max(minimum, self.dateTimeFrame.winfo_reqwidth())
+        pw.add(self.editFrame, stretch="always")
+        pw.add(self.dateTimeFrame, stretch="never", width=self.dateTimeFrameWidth,
+               minsize=self.dateTimeFrameWidth, hide=not self.showTime)
 
     def _finishInitialization(self, animate):
-        writeToWebServer(f"b:running={animate}\n")
-        writeToWebServer(f"b:showState=True\n")
-        writeToWebServer(f"s:imageHash={self.getLastSavedHash()}\n")
-        writeToWebServer(f"i:index={self.getCurrentImageIndex()}\n")
-        writeToWebServer(f"i:length={self.get_num_displayed()}\n")
+        self.writeToWebServer(f"b:running={animate}\n")
+        self.writeToWebServer("b:showState=True\n")
+        self.writeToWebServer(f"s:imageHash={self.getLastSavedHash()}\n")
+        self.writeToWebServer(f"i:index={self.getCurrentImageIndex()}\n")
+        self.writeToWebServer(f"i:length={self.get_num_displayed()}\n")
 
         signal.signal(signal.SIGTERM, self.quit)
         signal.signal(signal.SIGINT, self.quit)
@@ -513,10 +514,20 @@ class Display():
         if info["resized"].size != size or min(size) <= 10:
             resized = image_processing.resize_for_display(info["original"], w, h)
             if resized is not info["resized"]:
+                image_transitions.clear_prepared(self)
                 info.pop("canvasSource", None)
             info["resized"] = resized
 
     _forceCollage = False
+
+    def setAllowCollage(self, allowed):
+        """Control future automatic collages without interrupting the current one."""
+        self.allowCollage = allowed
+        if self.animationMenu is not None:
+            self.animationMenu.entryconfigure(8, label=f"Allow Collage: {'Yes' if allowed else 'No'}")
+
+    def toggleCollage(self):
+        self.setAllowCollage(not self.allowCollage)
 
     def forceCollage(self):
         """Request a one-off collage, even when automatic collages are disabled."""
@@ -527,6 +538,7 @@ class Display():
         logger.info("Collage requested manually")
 
     def cancelCollage(self):
+        image_transitions.clear_prepared(self)
         with self.varLock:
             self._forceCollage = False
             was_active = self.collage.get("count", -1) >= 0
@@ -535,72 +547,35 @@ class Display():
             logger.info("Collage cancelled")
         if self.currentImages:
             lastInfo = self.currentImages[-1]
-            for info in self.currentImages:
-                try:
-                    if info["canvasID"] != lastInfo["canvasID"]:
-                        self.canvas.delete(info["canvasID"])
-                except Exception:
-                    logger.debug("Unable to remove collage canvas image")
+            self._removeCanvasImages(self.currentImages, "Unable to remove collage canvas image",
+                                     keep_last=True)
             self.currentImages = [ lastInfo ]
+
+    def _removeCanvasImages(self, images, message, *, keep_last=False):
+        """Delete canvas items independently, preserving the final ID when requested."""
+        last = images[-1] if keep_last else None
+        for info in images:
+            try:
+                if not keep_last or info["canvasID"] != last["canvasID"]:
+                    self.canvas.delete(info["canvasID"])
+            except Exception:
+                logger.debug(message)
 
     def createCanvasImages(self,x,y,w,h):
         try:
-            # x,y is always the center of the screen
-            xx=x
-            yy=y
-            lastIndex=-2
-            if self.collage['count'] == 0:
-                lastIndex=-self.collage['numImages']-1
-            for i in range(-1,lastIndex,-1):
-                if abs(i) > len(self.currentImages):
-                    continue
-                anchor=CENTER
-                if self.collage['count'] < 0:
-                    noErrors=self.setImage(w,h,i)
-                else:  # Active slots belong to the four- or five-image layout.
-                    scale = self.collage['scale']
-                    noErrors=self.setImage(w*scale,h*scale,i)
-                    slot = self.collage['count'] - i - 1
-                    if self.collage['numImages'] == 4:
-                        anchor = (NE, NW, SW, SE)[slot]
-                    else:
-                        xx, yy, anchor = (
-                            (0, 0, NW), (2*x, 0, NE),
-                            (2*x, 2*y, SE), (0, 2*y, SW),
-                            (x, y, CENTER),
-                        )[slot]
-                if noErrors:
-                    try:
-                        info = self.currentImages[i]
-                        source = info["resized"]
-                        item = info.get("canvasID")
-                        reuse = item is not None and info.get("canvasSource") is source
-                        if reuse:
-                            photo = info["canvas"]
-                        else:
-                            photo = ImageTk.PhotoImage(source)
-                        if item is None:
-                            info["canvasID"] = self.canvas.create_image(
-                                xx, yy, image=photo, anchor=anchor)
-                        else:
-                            self.canvas.coords(item, xx, yy)
-                            if not reuse or info.get("canvasAnchor") != anchor:
-                                self.canvas.itemconfig(item, image=photo, anchor=anchor)
-                            # Preserve the stacking order of the previous recreate path.
-                            self.canvas.tag_raise(item)
-                        info["canvas"] = photo
-                        info["canvasSource"] = source
-                        info["canvasAnchor"] = anchor
-                    except  Exception as e:
-                        logException(e, f"createCanvasImages: currentImages[{i}] of #{len(self.currentImages)}")
-                        break
-                else:
-                    logger.error("createCanvasImages: currentImages[{}] of #{}".format(i,len(self.currentImages)))
-                    break
-        except  Exception as e:
+            display_presentation.render_canvas_images(
+                x, y, w, h, collage=self.collage, images=self.currentImages,
+                resize=self.setImage, publish=self._updateCanvasImage,
+                report_exception=logException, log_error=logger.error)
+        except Exception as e:
             logException(e)
 
+    def _updateCanvasImage(self, i, xx, yy, anchor):
+        display_presentation.publish_canvas_image(
+            self.canvas, self.currentImages[i], xx, yy, anchor, ImageTk.PhotoImage)
+
     def addCurrentImage(self,image):
+        image_transitions.clear_prepared(self)
         self.currentImages.append({"original": image, "resized": image})
         try:
             if self.setImage(self.canvas.winfo_width(),self.canvas.winfo_height()) is False:
@@ -617,15 +592,12 @@ class Display():
         except Exception:
             self.currentImages = previous
             raise
-        for info in previous:
-            try:
-                self.canvas.delete(info["canvasID"])
-            except Exception:
-                logger.debug("Unable to remove previous canvas image")
+        self._removeCanvasImages(previous, "Unable to remove previous canvas image")
         with self.varLock:
             self.showingThisDay = False
 
     def replaceCurrentImage(self,image):
+        image_transitions.clear_prepared(self)
         if self.haveCurrentImage():
             info = self.currentImages[-1]
             info.pop("canvasSource", None)
@@ -664,7 +636,7 @@ class Display():
             elif self.webServerProcessRestartCount <= 3:
                 logger.info("restarting webserver")
                 self.webServerProcessRestartCount += 1
-                if not writeToWebServer("restart\n"):
+                if not self.writeToWebServer("restart\n"):
                     logger.warning("Webserver restart request could not be delivered; communication pipe unavailable")
             else:
                 try:
@@ -708,26 +680,42 @@ class Display():
             logException(e)
 
     def _stop_display(self, message, *, command=None, quit_gui=True):
+        # Check authorization before changing worker or GUI state. Do not hold
+        # the display lock while waiting for sudo. Recheck under the lock below.
+        if command and (self.threadQuit or not application_lifecycle.run_power_command(
+                command, logException, authorize=True)):
+            return False
         with self.varLock:
             if self.threadQuit:
                 return False
             application_lifecycle.stop_workers(self, picturesDB5)
+        cleanup_failed = self._releaseDisplayResources(message, quit_gui)
+        if not quit_gui and cleanup_failed:
+            logger.error("Restart cancelled: worker or web server cleanup incomplete")
+            try:
+                application_lifecycle.cancel_poll(self)
+            finally:
+                self.root.quit()
+            return False
+        if command:
+            return application_lifecycle.run_power_command(command, logException)
+        return True
+
+    def _releaseDisplayResources(self, message, quit_gui):
+        """Attempt every cleanup action and report critical failures."""
         # Release local resources before potentially slow external notifications.
-        actions = []
+        actions = [(False, lambda: image_transitions.clear_prepared(self))]
         if quit_gui:
             actions.extend(((False, lambda: application_lifecycle.cancel_poll(self)),
                             (False, self.root.quit)))
         actions.append((True, lambda: application_lifecycle.join_workers(self)))
         actions.append((True, lambda: picturesDB5.join_import_workers()))
         if START_WEBSERVER:
-            actions.append((False, lambda: writeToWebServer("shutdown\n")))
+            actions.append((False, lambda: self.writeToWebServer("shutdown\n")))
         actions.append((True, lambda: application_lifecycle.terminate_server(self.webServerProcess)))
         actions.append((False, lambda: push_notifications.push_message(
             message if quit_gui or not cleanup_failed else
             f"{HOSTNAME} frame display restart cancelled: cleanup incomplete")))
-        if command:
-            # Internal callers supply fixed absolute reboot/shutdown arguments.
-            actions.append((False, lambda: subprocess.run(command, check=True)))  # nosec B603
         cleanup_failed = False
         for critical, action in actions:
             try:
@@ -737,14 +725,7 @@ class Display():
                 if critical:
                     cleanup_failed = True
                 logException(e)
-        if not quit_gui and cleanup_failed:
-            logger.error("Restart cancelled: worker or web server cleanup incomplete")
-            try:
-                application_lifecycle.cancel_poll(self)
-            finally:
-                self.root.quit()
-            return False
-        return True
+        return cleanup_failed
 
     def quit(self, signum=0, frame=None):
         self._stop_display(f"{HOSTNAME} frame display quitting: signum={signum} frame={frame}")
@@ -767,22 +748,26 @@ class Display():
 
     def reboot(self, signum=0, frame=None):
         self._stop_display(f"{HOSTNAME} frame display rebooting",
-                           command=("/usr/bin/sudo", "/sbin/reboot", "--no-wall", "now"))
+                           command=("/sbin/reboot", "--no-wall", "now"))
 
     def shutdown(self, signum=0, frame=None):
         self._stop_display(f"{HOSTNAME} frame display shutting down",
-                           command=("/usr/bin/sudo", "/sbin/shutdown", "--no-wall", "now"))
+                           command=("/sbin/shutdown", "--no-wall", "now"))
+
+    def _growInfoPane(self):
+        """Allow wider content without shifting the sash for shorter labels."""
+        width = self.dateTimeFrame.winfo_reqwidth()
+        if width > self.dateTimeFrameWidth:
+            self.dateTimeFrameWidth = width
+            self.screen.paneconfig(self.dateTimeFrame, width=width, minsize=width)
 
     def toggleTimeDisplay(self):
         if not self.showTime:
-            self.screen.paneconfig(self.editFrame, width=self.editFrameWidth)
-            self.screen.paneconfig(self.dateTimeFrame, width=self.dateTimeFrameWidth, minsize=200)
-            self.showTime=True
-        else:
-            self.screen.paneconfig(self.editFrame, width=self.
-                                   editFrameWidth + self.dateTimeFrameWidth)
-            self.screen.paneconfig(self.dateTimeFrame, width=0, minsize=0)
-            self.showTime=False
+            # Geometry requests from hidden children settle at idle time.
+            self.dateTimeFrame.update_idletasks()
+            self._growInfoPane()
+        self.showTime = not self.showTime
+        self.screen.paneconfig(self.dateTimeFrame, hide=not self.showTime)
 
     @startEnd
     def redraw(self):
@@ -793,11 +778,11 @@ class Display():
 
     @staticmethod
     def _setLabelText(label, text):
-        if str(label["text"]) != text:
-            label["text"] = text
+        display_presentation.set_label_text(label, text)
 
     @startEnd
     def paint(self):
+        image_transitions.clear_prepared(self)
         if self.animate:
             self.paintCount += 2
 
@@ -818,6 +803,15 @@ class Display():
 
             sc.update_idletasks()
 
+        # The previous paint's text changes have now propagated through Tk.
+        # Avoid flushing the idle queue or moving the sash on every animation step.
+        if self.showTime:
+            self._growInfoPane()
+
+        self._paintInformation()
+
+    def _paintInformation(self):
+        """Refresh labels without unnecessary Tk writes."""
         # update time/etc
         self._setLabelText(self.timeLabel, re.sub("^0","",time.strftime("%I:%M%p")).lower())
         self._setLabelText(self.dayLabel, time.strftime("%A"))
@@ -865,48 +859,42 @@ class Display():
 
         for attrName in vars(self):
             if re.match(".*Label.*",attrName):
-                attr = getattr(self,attrName)
-                if attr:
-                    try:
-                        attr.config(foreground=textColor)
-                    except Exception as e:
-                        logException(e,f"attr={attrName}")
-
+                self._configureBrightnessWidget(attrName, foreground=textColor)
             if re.match(".*Frame$",attrName):
-                attr = getattr(self,attrName)
-                if attr:
-                    try:
-                        attr.config(highlightbackground=borderColor,
-                                    highlightcolor=borderColor)
-                    except Exception as e:
-                        logException(e,f"attr={attrName}")
+                self._configureBrightnessWidget(
+                    attrName, highlightbackground=borderColor,
+                    highlightcolor=borderColor)
+
+    def _configureBrightnessWidget(self, attrName, **options):
+        attr = getattr(self, attrName)
+        if attr:
+            try:
+                attr.config(**options)
+            except Exception as e:
+                logException(e, f"attr={attrName}")
+
+    def _clockBrightness(self, day, evening, night):
+        nowTuple = timezone("UTC").localize(datetime.now()).timetuple()
+        if self.sunset is not None and self.animate:
+            return clock_brightness(nowTuple, self.sunset, self.brightnessNight,
+                                    day, evening, night)
+        return day
+
+    def _selectBrightness(self, day, evening, night):
+        if lux_temp.valid:
+            lux = lux_temp.get_lux()
+            add_lux(lux)
+            return ambient_brightness(lux, LUX_NIGHT, LUX_EVENING,
+                                      day, evening, night)
+        return self._clockBrightness(day, evening, night)
 
     def getBrightness(self):
         day = (BRIGHTNESS_DAY, TEXT_COLOR_DAY, BORDER_COLOR_DAY)
         night = (BRIGHTNESS_NIGHT, TEXT_COLOR_NIGHT, BORDER_COLOR_NIGHT)
         evening = (BRIGHTNESS_EVENING, TEXT_COLOR_EVENING, BORDER_COLOR_EVENING)
-        brightness, textColor, borderColor = day
 
         try:
-            if lux_temp.valid :
-                lux=lux_temp.get_lux()
-                add_lux(lux)
-
-                if lux <= LUX_NIGHT :
-                    brightness, textColor, borderColor = night
-                elif lux <= LUX_EVENING :
-                    brightness, textColor, borderColor = evening
-            else:
-                nowTuple = timezone("UTC").localize(datetime.now()).timetuple()
-
-                if self.sunset is not None and self.animate:
-                    if ( nowTuple.tm_hour >= self.brightnessNight[0] or
-                         nowTuple.tm_hour <= self.brightnessNight[1] ):
-                        brightness, textColor, borderColor = night
-                    elif ( nowTuple.tm_hour > self.sunset.tm_hour or
-                           ( nowTuple.tm_hour == self.sunset.tm_hour and
-                             nowTuple.tm_min >= self.sunset.tm_min ) ):
-                        brightness, textColor, borderColor = evening
+            brightness, textColor, borderColor = self._selectBrightness(day, evening, night)
 
             if ( self.showTime and (brightness != self.lastBrightness or
                  self.lastTextColor != textColor or
@@ -935,7 +923,7 @@ class Display():
             if self.threadQuit:
                 break
             try:
-                func = web_server.read_message(frameReadFromWebServer)
+                func = web_server.read_message(getattr(self.webServerProcess, 'stdout', None))
                 if not func:
                     break
                 self.webServerProcessRestartCount = 0
@@ -952,7 +940,7 @@ class Display():
                 break
 
         try:
-            error = web_server.read_message(frameReadErrorFromWebServer)
+            error = web_server.read_message(getattr(self.webServerProcess, 'stderr', None))
             if error:
                 logger.error(error)
         except Exception as e:
@@ -1109,18 +1097,7 @@ class Display():
             if self.threadQuit:
                 return
 
-            if self.animate :
-                self.redraw()
-
-            now = time.time()
-            if self.imageNameFrame and self.imageNameLabel:
-                self._setLabelText(self.imageNameLabel, self.getCurrentImageText())
-
-            _runtime_health.sample(logger)
-            _worker_health.sample(getattr(self, "imageThread", None), logger)
-            _worker_health.sample_progress(self.imageThreadEvent.is_set(), logger)
-            self._refreshWeather(now)
-            self._resumeAfterInactivity(now)
+            self._pollDisplayUpdates()
 
         except Exception as e:
             logException(e)
@@ -1130,6 +1107,20 @@ class Display():
                     self.job = self.root.after(self.animationDuration+1, self.poll)
                 except Exception as e:
                     logException(e)
+
+    def _pollDisplayUpdates(self):
+        if self.animate :
+            self.redraw()
+
+        now = time.time()
+        if self.imageNameFrame and self.imageNameLabel:
+            self._setLabelText(self.imageNameLabel, self.getCurrentImageText())
+
+        _runtime_health.sample(logger)
+        _worker_health.sample(getattr(self, "imageThread", None), logger)
+        _worker_health.sample_progress(self.imageThreadEvent.is_set(), logger)
+        self._refreshWeather(now)
+        self._resumeAfterInactivity(now)
 
     @startEnd
     def transition(self):
@@ -1143,7 +1134,7 @@ class Display():
             previous_collage = self.collage.copy()
             previous_force = self._forceCollage
             self.collage, self._forceCollage = advance_slot(
-                self.collage, self._forceCollage, ALLOW_COLLAGE,
+                self.collage, self._forceCollage, self.allowCollage,
                 self.isShowingThisDay, secrets.randbelow, logger.info)
 
         if self.getNextImage() is False:
@@ -1196,13 +1187,10 @@ class Display():
         if nowDT is None:
             nowDT = datetime.now()
 
-        return ( self.homeToday or
-                 ( ( nowDT.weekday() > 4  and ( nowDT.hour < self.repeatsNight[0] and
-                                                nowDT.hour >= self.repeatsNight[1])) or
-                   ( nowDT.weekday() <= 4 and ( ( nowDT.hour >= self.repeatsNight[1]   and
-                                                  nowDT.hour <= self.repeatsWeekday[0] ) or
-                                                ( nowDT.hour >= self.repeatsWeekday[1] and
-                                                  nowDT.hour < self.repeatsNight[0]  ) ) ) ) )
+        home = self.homeToday
+        if home:
+            return home
+        return photo_selection.home_repeat_window(nowDT, self.repeatsNight, self.repeatsWeekday)
 
     def showCurrentImage(self):
         if not self.openImage():
@@ -1210,9 +1198,9 @@ class Display():
         if not self.animate:
             self.paint()
 
-        writeToWebServer(f"b:showState={self.isCurrentImageShown()}\n")
-        writeToWebServer(f"i:index={self.getCurrentImageIndex()}\n")
-        writeToWebServer(f"i:length={self.get_num_displayed()}\n")
+        self.writeToWebServer(f"b:showState={self.isCurrentImageShown()}\n")
+        self.writeToWebServer(f"i:index={self.getCurrentImageIndex()}\n")
+        self.writeToWebServer(f"i:length={self.get_num_displayed()}\n")
         return True
 
     def getNextImage(self):
@@ -1275,15 +1263,7 @@ class Display():
             now = datetime.now()
             older = now - timedelta(hours=3)
             try:
-                chance = secrets.randbelow(100)
-                chosen = None
-                showingThisDay = False
-                if self._anniversaryCollageActive() or chance < 15:
-                    chosen = self._selectAnniversaryImage(now, older)
-                    if chosen:
-                        showingThisDay = True
-                if not chosen:
-                    chosen, _ = self._selectRegularImage(older)
+                chosen, showingThisDay = self._chooseNextImage(now, older)
                 with self.varLock:
                     if self.threadQuit:
                         break
@@ -1299,6 +1279,18 @@ class Display():
             if self.workerStopEvent.wait(retry_delay):
                 break
             retry_delay = min(retry_delay * 2, 2.0)
+
+    def _chooseNextImage(self, now, older):
+        chance = secrets.randbelow(100)
+        chosen = None
+        showingThisDay = False
+        if self._anniversaryCollageActive() or chance < 15:
+            chosen = self._selectAnniversaryImage(now, older)
+            if chosen:
+                showingThisDay = True
+        if not chosen:
+            chosen, _ = self._selectRegularImage(older)
+        return chosen, showingThisDay
 
     def setNextImageData(self, row, showingThisDay):
         with self.varLock:
@@ -1375,14 +1367,7 @@ class Display():
         text=f" {angle} {shown} {index} of {numDisplayed}: {LOCAL_DIR}{path}   ({remainingSecs(self.restartTS,time.time())}) "
         sc     = self.canvas
         width  = float(sc.winfo_width())
-        length = font.measure(text)
-        tries=len(text)/4
-        while tries>0 and length > width:
-            half=len(text)//2
-            text=text[:half-2]+"⋯"+text[half+3:]
-            length = font.measure(text)
-            tries -= 1
-        return text
+        return display_presentation.shorten_label(text, width, font.measure)
 
     def addShowingDayYear(self,ymdc):
         text="{0:04d}/{1:02d}/{2:02d}".format(ymdc["year"],
@@ -1413,6 +1398,128 @@ class Display():
             self.textFrame = None
 
 
+    def _prepareRotatedPicture(self, original, filename, rotation, brightness):
+        image = image_processing.prepare_picture(
+            original, brightness,
+            lambda e: logException(e, filename, pushOver=False))
+        if rotation != 0:
+            with closing(image):
+                return image.rotate(rotation, expand=True)
+        return image
+
+    def _availableImageSignature(self, filename, path):
+        """Return a fresh signature, or None for an unavailable or cached bad image."""
+        if not hasattr(self, '_failed_images'):
+            self._failed_images = image_processing.FailedImages()
+        try:
+            signature = self._failed_images.signature(filename)
+        except FileNotFoundError:
+            self._failed_images.add(filename, None)
+            logger.warning("Image unavailable: %s", filename)
+            # Require the containing directory to be accessible before
+            # deleting metadata (a disconnected photo tree is not deletion).
+            if os.path.isdir(os.path.dirname(filename)):
+                picturesDB5.remove_missing_picture(FRAME_DB, path)
+                logger.info("Removed missing image from database: %s", filename)
+            return None
+        except OSError as exc:
+            logger.warning("Image unavailable: %s (%s)", filename, exc)
+            return None
+        if self._failed_images.contains(filename, signature):
+            return None
+        return signature
+
+    def _acceptPreparedPicture(self, origImage):
+        """Transfer ownership to the display, or close a rejected image."""
+        try:
+            if (self.collage['count'] < 0 or
+                self.collage['count'] == self.collage['numImages'] - 1):
+                self.cleanAddCurrentImage(origImage)
+            else:
+                self.addCurrentImage(origImage)
+        except Exception:
+            origImage.close()
+            raise
+
+    def _publishPreparedWebPicture(self, webImage, imageData, web_resources):
+        """Encode before publishing, releasing a separately owned web image promptly."""
+        try:
+            try:
+                w, h = image_processing.save_web_picture(
+                    webImage, WEB_DIR+"cur.tmp", THUMBNAIL)
+            finally:
+                web_resources.close()
+            s = sizeof_fmt(os.path.getsize(WEB_DIR+"cur.tmp"))
+            os.replace(WEB_DIR+"cur.tmp", WEB_DIR+"cur.png")
+            self.writeToWebServer(f"i:imageWidth={w}\n")
+            self.writeToWebServer(f"i:imageHeight={h}\n")
+            self.writeToWebServer(f"s:imageFileSize={s}\n")
+            self.lastSaved = imageData
+            self.writeToWebServer(f"s:imageHash={self.getLastSavedHash()}\n")
+        except Exception as e:
+            logException(e)
+
+    def _loadPictureForDisplay(self, imageData, filename, signature):
+        """Decode once, accept the display image, then prepare and publish the web image."""
+        # Record the factor actually used without calling getBrightness twice.
+        display_brightness = None
+
+        def displayBrightness():
+            nonlocal display_brightness
+            display_brightness = self.getBrightness()
+            return display_brightness
+
+        rotate = imageData['rotation']
+        needs_web = START_WEBSERVER and imageData != self.lastSaved
+        with ExitStack() as web_resources:
+            with ExitStack() as source_resources:
+                try:
+                    raw = source_resources.enter_context(
+                        closing(image_processing._open_decoded(filename)))
+                    origImage = self._prepareRotatedPicture(
+                        raw, filename, rotate, displayBrightness)
+                except image_processing.ImageDecodeError as exc:
+                    self._failed_images.add(filename, signature)
+                    logger.warning("Image unavailable: %s (%s)", filename, exc)
+                    return False
+                # Retain the decoded source only when a distinct web image
+                # is required. Otherwise release it before display resizing.
+                if not needs_web or display_brightness == 1:
+                    source_resources.close()
+                self._acceptPreparedPicture(origImage)
+
+                webImage = None
+                if needs_web:
+                    try:
+                        # Prepare a neutral image from the same decoded
+                        # source only after the display accepts its image.
+                        webImage = origImage if display_brightness == 1 else (
+                            web_resources.enter_context(closing(
+                                self._prepareRotatedPicture(raw, filename, rotate, lambda: 1))))
+                    except Exception as e:
+                        logException(e)
+            # The raw source is released before encoding the PNG.
+            if webImage is not None:
+                self._publishPreparedWebPicture(webImage, imageData, web_resources)
+        return True
+
+    def _updatePicturePresentation(self, imageData, filename):
+        """Refresh nonessential presentation state after accepting the image."""
+        if COLOR_BACKGROUND:
+            try:
+                self.canvas.configure(bg=image_processing.background_color(self.currentImage()))
+            except Exception as e:
+                logException(e, filename)
+
+        self.viewStartTS=time.time()
+        try:
+            self.addShowingDayYear(imageData)
+        except Exception as e:
+            logException(e, filename)
+
+        if self.collage["count"] >= 0:
+            logger.info("Collage loaded: %s/%s images", len(self.currentImages), self.collage["numImages"])
+
     @resetTS
     @startEnd
     def openImage(self):
@@ -1422,80 +1529,13 @@ class Display():
             if not imageData:
                 return False
             filename=os.path.join(LOCAL_DIR,imageData["path"])
-            if not hasattr(self, '_failed_images'):
-                self._failed_images = image_processing.FailedImages()
-            try:
-                signature = self._failed_images.signature(filename)
-            except FileNotFoundError:
-                self._failed_images.add(filename, None)
-                logger.warning("Image unavailable: %s", filename)
-                # Require the containing directory to be accessible before
-                # deleting metadata (a disconnected photo tree is not deletion).
-                if os.path.isdir(os.path.dirname(filename)):
-                    picturesDB5.remove_missing_picture(FRAME_DB, imageData["path"])
-                    logger.info("Removed missing image from database: %s", filename)
+            signature = self._availableImageSignature(filename, imageData["path"])
+            if signature is None:
                 return False
-            except OSError as exc:
-                logger.warning("Image unavailable: %s (%s)", filename, exc)
+            if not self._loadPictureForDisplay(imageData, filename, signature):
                 return False
-            if self._failed_images.contains(filename, signature):
-                return False
-            try:
-                origImage = image_processing.load_picture(
-                    filename, self.getBrightness,
-                    lambda e: logException(e, filename, pushOver=False))
-            except image_processing.ImageDecodeError as exc:
-                self._failed_images.add(filename, signature)
-                logger.warning("Image unavailable: %s (%s)", filename, exc)
-                return False
-            rotate = imageData['rotation']
-            if rotate != 0:
-                try:
-                    rotated = origImage.rotate(rotate, expand=True)
-                finally:
-                    origImage.close()
-                origImage = rotated
-            try:
-                if (self.collage['count'] < 0 or
-                    self.collage['count'] == self.collage['numImages'] - 1):
-                    self.cleanAddCurrentImage(origImage)
-                else:
-                    self.addCurrentImage(origImage)
-            except Exception:
-                origImage.close()
-                raise
-
-            if START_WEBSERVER:
-                try:
-                    if imageData != self.lastSaved :
-                        w, h = image_processing.save_web_picture(
-                            self.currentImage(), WEB_DIR+"cur.tmp", THUMBNAIL)
-                        s = sizeof_fmt(os.path.getsize(WEB_DIR+"cur.tmp"))
-                        os.replace(WEB_DIR+"cur.tmp", WEB_DIR+"cur.png")
-                        writeToWebServer(f"i:imageWidth={w}\n")
-                        writeToWebServer(f"i:imageHeight={h}\n")
-                        writeToWebServer(f"s:imageFileSize={s}\n")
-                        self.lastSaved = imageData
-                        writeToWebServer(f"s:imageHash={self.getLastSavedHash()}\n")
-                except Exception as e:
-                    logException(e)
-
-            if COLOR_BACKGROUND:
-                try:
-                    self.canvas.configure(bg=image_processing.background_color(self.currentImage()))
-                except Exception as e:
-                    logException(e, filename)
-
-            self.viewStartTS=time.time()
-            try:
-                self.addShowingDayYear(imageData)
-            except Exception as e:
-                logException(e, filename)
-
-            if self.collage["count"] >= 0:
-                logger.info("Collage loaded: %s/%s images", len(self.currentImages), self.collage["numImages"])
+            self._updatePicturePresentation(imageData, filename)
             return True
-
         except Exception as e:
             logException(e,filename)
             return False
@@ -1533,7 +1573,7 @@ class Display():
         row = self.getCurrentImageData()
         updated = picturesDB5.update_show(FRAME_DB, row["id"], not row["show"])
         self._applyImageUpdate(updated)
-        writeToWebServer(f"b:showState={updated['show']}\n")
+        self.writeToWebServer(f"b:showState={updated['show']}\n")
 
     @resetTS
     def reviewDoNotShowImages(self):
@@ -1658,25 +1698,32 @@ class Display():
         if not self.animate and animate and not self.isCurrentImageShown():
             self.getNextImage()
         self.animate=animate
-        writeToWebServer(f"b:running={animate}\n")
+        if not animate:
+            image_transitions.clear_prepared(self)
+        self.writeToWebServer(f"b:running={animate}\n")
         self.getBrightness()
         if self.animationMenu is not None:
-            if self.animate:
-                self.setMenu(False)
-                self.animationDuration = self.configuredAnimationDuration
-                self.animationMenu.entryconfigure(1, label="Stop")
-                self.animationMenu.entryconfigure(2, state=DISABLED)
-                self.animationMenu.entryconfigure(3, state=DISABLED)
-            else:
-                self.animationDuration = 500
-                self.animationMenu.entryconfigure(1, label="Start")
-                self.animationMenu.entryconfigure(2, state=ACTIVE)
-                self.animationMenu.entryconfigure(3, state=ACTIVE)
-                if self.transitionId != 0:
-                    self.idToDelete = self.transitionId
-                    self.transitionId = 0
-                self.paint()
+            self._updateAnimationMenu()
+        self._updateAnimationStatusPanels()
 
+    def _updateAnimationMenu(self):
+        if self.animate:
+            self.setMenu(False)
+            self.animationDuration = self.configuredAnimationDuration
+            self.animationMenu.entryconfigure(1, label="Stop")
+            self.animationMenu.entryconfigure(2, state=DISABLED)
+            self.animationMenu.entryconfigure(3, state=DISABLED)
+        else:
+            self.animationDuration = 500
+            self.animationMenu.entryconfigure(1, label="Start")
+            self.animationMenu.entryconfigure(2, state=ACTIVE)
+            self.animationMenu.entryconfigure(3, state=ACTIVE)
+            if self.transitionId != 0:
+                self.idToDelete = self.transitionId
+                self.transitionId = 0
+            self.paint()
+
+    def _updateAnimationStatusPanels(self):
         if not self.animate:
             if not self.imageNameFrame:
                 self.imageNameFrame, self.imageNameLabel = self._createStatusPanel(
@@ -1808,27 +1855,29 @@ class Display():
         return [p for p,v in self.people.items() if isinstance(v["var"],BooleanVar) ]
 
     def getPeopleMenu(self, menu):
-        return gui_menus.getPeopleMenu(self, menu, lambda: picturesDB5.get_groups(FRAME_DB), lambda: picturesDB5.get_people(FRAME_DB), writeToWebServer)
+        return gui_menus.getPeopleMenu(self, menu, lambda: picturesDB5.get_groups(FRAME_DB), lambda: picturesDB5.get_people(FRAME_DB), self.writeToWebServer)
 
     def _publishPeopleSelection(self, pList):
         picturesDB5.assign_people(pList)
-        writeToWebServer(f"s:selectedGroup={self.people['Any']['var'].get()}\n")
-        writeToWebServer(f"a:selectedPeople={json.dumps(pList)}\n")
+        self.writeToWebServer(f"s:selectedGroup={self.people['Any']['var'].get()}\n")
+        self.writeToWebServer(f"a:selectedPeople={json.dumps(pList)}\n")
+
+    def _markPersonMenu(self, person, marker):
+        """Replace the selection marker without changing the person's label."""
+        text = self.peopleMenu.entrycget(person["menuIndex"], "label")
+        self.peopleMenu.entryconfigure(person["menuIndex"], label=marker+text[1:])
 
     def assignGroup(self):
-
         for v in self.people.values():
             if isinstance(v["var"],BooleanVar):
                 v["var"].set(False)
-                text = self.peopleMenu.entrycget(v["menuIndex"], "label")
-                self.peopleMenu.entryconfigure(v["menuIndex"], label=" "+text[1:])
+                self._markPersonMenu(v, " ")
 
         if self.people["Any"]["var"].get() in self.groups:
             for p in self.groups[self.people["Any"]["var"].get()]:
                 v = self.people[p]
                 v["var"].set(True)
-                text = self.peopleMenu.entrycget(v["menuIndex"], "label")
-                self.peopleMenu.entryconfigure(v["menuIndex"], label="∙"+text[1:])
+                self._markPersonMenu(v, "∙")
 
 
         pList = [p for p,v in self.people.items() if isinstance(v["var"],BooleanVar) and v["var"].get() ]
@@ -1839,110 +1888,109 @@ class Display():
         pList = []
         for p,v in self.people.items():
             if isinstance(v["var"],BooleanVar) and v['var'].get():
-                text = self.peopleMenu.entrycget(v["menuIndex"], "label")
-                self.peopleMenu.entryconfigure(v["menuIndex"], label="∙"+text[1:])
+                self._markPersonMenu(v, "∙")
                 pList.append(p)
 
         self._publishPeopleSelection(pList)
 
-def frameMain(argv=None,webServerProcess=None):
-    prog = None
-    global logger
-    if argv is None:
-        argv = sys.argv
-    push_notifications.configure(argv[1:])
-    logger = UnbufferedLogger(LOG_FILE,DEBUG,TRACE,ALSO_STDOUT,STARTEND,LOG_CLEAR_ON_START)
-    picturesDB5.logger     = logger
-    picturesDB5.IMPORT_DIR = IMPORT_DIR
 
+def _log_frame_startup(webServerProcess):
+    """Publish startup settings and adjust process priorities in order."""
+    logger.info("____________starting___________")
+    push_notifications.push_message(f"{HOSTNAME} frame display starting")
+
+    publish_startup_settings(settings, os.environ, logger, HOSTNAME)
+    application_lifecycle.log_startup_priorities(logger, HOSTNAME, webServerProcess)
+
+
+def _run_frame_loop(root, prog, argv):
+    """Run the GUI with optional source monitoring and report loop failures."""
     try:
-        logger.info("____________starting___________")
-        push_notifications.push_message(f"{HOSTNAME} frame display starting")
-
-        for key in sorted(settings):
-            value = settings[key]
-            log_config_value(logger, HOSTNAME, key, value)
-            os.environ[key.upper()] = str(value)
-        logger.info("%s[%s] = '%s' (%s)",HOSTNAME,"PID",os.getpid(),type(os.getpid()))
-        logger.info("%s[%s] = '%s' (%s)",HOSTNAME,"NICE",os.nice(10),type(os.nice(0)))
-        if webServerProcess:
-            logger.info("%s[%s] = '%s' (%s)",HOSTNAME,"WEBSERVERPID",
-                        webServerProcess.pid,type(webServerProcess.pid))
-            # Fixed executables and a PID from the child process; no shell.
-            subprocess.run(("/usr/bin/sudo", "/usr/bin/renice", "-n", "-10",  # nosec B603
-                            str(webServerProcess.pid)), stderr=subprocess.DEVNULL, check=False)
-
-        animate = True
-        if any(re.match("^-*h(e(l(p)?)?)?.*$", arg) for arg in argv[1:]):
-            print("picture-frame.py [help] [--nopushover] [--no-auto-restart]")
-            sys.exit()
-
-        root=Tk()
-        root.configure(background="black")
-        screen_width = root.winfo_screenwidth()
-        screen_height = root.winfo_screenheight()
-        px = screen_width - 12
-        py = screen_height - 12
-        h = 2 * screen_height / 3
-        w=math.ceil(float(h)*px/py)
-        root.attributes("-topmost",True) #always on top
-        root.attributes("-fullscreen", True) # fills the screen without title bar
-        root.attributes("-zoomed", True) # fills the screen without title bar
-        prog=Display(root,w,h,px,py,
-                     animate=animate,
-                     webServerProcess=webServerProcess)
-
-        signal.signal(signal.SIGTERM, prog.quit)
-        signal.signal(signal.SIGINT,  prog.quit)
-        signal.signal(signal.SIGQUIT, prog.quit)
-
-        prog.rootEmptyMenu=Menu(root)
-        prog.rootMenu=Menu(root,font=("bold testament", 20),postcommand=prog.resetRestartTS)
-
-        prog.setMenu(False)
-        gui_menus.populate_and_bind(root, prog.rootMenu, prog, prog.resetRestartTS, prog.uptime,
-                                     "", "", printEvent)
-
-        prog.setAnimation(animate)
-
-        prog.startWorkers()
-        prog.job = root.after(1500,prog.poll)
-
-        try:
-            watch = (nullcontext() if "--no-auto-restart" in argv[1:] else
-                     SourceWatch(root, os.path.dirname(os.path.abspath(__file__)),
-                                 logger, web_dir=WEB_DIR if START_WEBSERVER else None,
-                                 on_change=prog.restart))
-            with watch:
-                root.mainloop()
-        except Exception as e:
-            logException(e)
+        watch = (nullcontext() if "--no-auto-restart" in argv[1:] else
+                 SourceWatch(root, os.path.dirname(os.path.abspath(__file__)),
+                             logger, web_dir=WEB_DIR if START_WEBSERVER else None,
+                             on_change=prog.restart))
+        with watch:
+            root.mainloop()
     except Exception as e:
         logException(e)
+
+
+def frameMain(argv=None,webServerProcess=None):
+    # Keep ownership of startup resources until Display construction succeeds.
+    with ExitStack() as startup:
+        startup.callback(application_lifecycle.cleanup_startup_resource, logException,
+                         application_lifecycle.terminate_server, webServerProcess)
+        prog = None
+        global logger
+        if argv is None:
+            argv = sys.argv
+        if help_requested(argv[1:]):
+            show_help()
+        push_notifications.configure(argv[1:])
+        logger = UnbufferedLogger(LOG_FILE,DEBUG,TRACE,ALSO_STDOUT,STARTEND,LOG_CLEAR_ON_START)
+        picturesDB5.logger     = logger
+        picturesDB5.IMPORT_DIR = IMPORT_DIR
+
         try:
-            print(e)
+            _log_frame_startup(webServerProcess)
+
+            animate = True
+            root=Tk()
+            startup.callback(application_lifecycle.cleanup_startup_resource, logException, root.destroy)
+            # Build geometry and menus before the window manager sees the window.
+            root.withdraw()
+            root.configure(background="black")
+            w, h, px, py = application_lifecycle.initial_display_geometry(root)
+            prog=Display(root,w,h,px,py,
+                         animate=animate,
+                         webServerProcess=webServerProcess)
+            # Display now owns the process and GUI; its shutdown path handles them.
+            startup.pop_all()
+
+            signal.signal(signal.SIGTERM, prog.quit)
+            signal.signal(signal.SIGINT,  prog.quit)
+            signal.signal(signal.SIGQUIT, prog.quit)
+
+            prog.rootEmptyMenu=Menu(root)
+            prog.rootMenu=Menu(root,font=("bold testament", 20),postcommand=prog.resetRestartTS)
+
+            prog.setMenu(False)
+            gui_menus.populate_and_bind(root, prog.rootMenu, prog, prog.resetRestartTS, prog.uptime,
+                                         "", "", printEvent)
+
+            prog.setAnimation(animate)
+
+            application_lifecycle.show_fullscreen(prog, logger, logException)
+            prog.startWorkers()
+            prog.job = root.after(1500,prog.poll)
+
+            _run_frame_loop(root, prog, argv)
         except Exception as e:
+            # Release any unclaimed resources before reporting the startup error.
+            startup.close()
             logException(e)
-        if prog:
-            prog.quit()
-        sys.exit(1)
+            try:
+                print(e)
+            except Exception as e:
+                logException(e)
+            if prog:
+                prog.quit()
+            sys.exit(1)
 
 def main(argv=None):
-    global frameReadFromWebServer
-    global frameReadErrorFromWebServer
-    global frameSendToWebServer
-
     gc.enable()
-
-    if START_WEBSERVER:
-        webServerProcess = web_server.start_server(WEB_DIR)
-        frameSendToWebServer = webServerProcess.stdin
-        frameReadFromWebServer = webServerProcess.stdout
-        frameReadErrorFromWebServer = webServerProcess.stderr
-
-        frameMain(argv,webServerProcess)
-    else:
-        frameMain(argv)
+    if argv is None:
+        argv = sys.argv
+    # Run before checking START_WEBSERVER: a missing managed directory must
+    # fail safely, not silently turn this into a display-only launch.
+    if not help_requested(argv[1:]):
+        web_server.configure_access(settings)
+        web_server.prepare_deployment(WEB_DIR, argv[1:])
+        if START_WEBSERVER:
+            webServerProcess = web_server.start_server(WEB_DIR)
+            return frameMain(argv,webServerProcess)
+    return frameMain(argv)
 
 if __name__ == '__main__':
     sys.exit(main())

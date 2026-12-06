@@ -5,9 +5,7 @@
 # pylint: disable=consider-using-f-string,invalid-name,too-many-lines
 
 import datetime
-import fnmatch
 import glob
-import json
 import os
 import pathlib
 import re
@@ -18,8 +16,14 @@ import sqlite3
 import sys
 import threading
 import tempfile
-from contextlib import closing, nullcontext
+from contextlib import closing
 import time
+from pictureframe import photo_metadata, photo_queries, photo_scanner
+from pictureframe.photo_scanner import find_files
+from pictureframe.photo_metadata import (
+    person_name_rules as _person_name_rules,
+    scan_person_names as _scan_person_names,
+)
 from pictureframe.diagnostics import ExceptionReporter
 from pictureframe.log_paths import fallback_log_path
 
@@ -29,6 +33,8 @@ try:
 except (ImportError, OSError):
     file_to_dict = None
 from unbuflogger import UnbufferedLogger
+
+_normalize_person_name = photo_metadata.normalize_person_name
 
 HOSTNAME = socket.gethostname()
 IN_REVIEW = False
@@ -148,16 +154,7 @@ class Connection:
             if not self._schema_ready():
                 self._initialize_schema()
 
-            if import_db and IMPORT_DIR:
-                filename = HOSTNAME + os.path.basename(self.path)
-                stem, extension = os.path.splitext(filename)
-                base, suffix = os.path.splitext(stem)
-                import_db_name = os.path.join(
-                    IMPORT_DIR, (base if suffix else stem) + ".import" + extension
-                )
-                merge_db(self, import_db_name)
-            elif copy_db:
-                self.backup()
+            self._import_or_backup(import_db, copy_db)
 
         # pylint: disable=broad-exception-caught
         except BaseException as e:
@@ -169,6 +166,19 @@ class Connection:
             if isinstance(e, Exception):
                 log_exception(e)
             raise
+
+    def _import_or_backup(self, import_db, copy_db):
+        """Prefer pending imports over an ordinary connection backup."""
+        if import_db and IMPORT_DIR:
+            filename = HOSTNAME + os.path.basename(self.path)
+            stem, extension = os.path.splitext(filename)
+            base, suffix = os.path.splitext(stem)
+            import_db_name = os.path.join(
+                IMPORT_DIR, (base if suffix else stem) + ".import" + extension
+            )
+            merge_db(self, import_db_name)
+        elif copy_db:
+            self.backup()
 
     def _schema_ready(self):
         """Check required tables and indexes without opening a write transaction."""
@@ -307,15 +317,7 @@ class Connection:
             try:
                 self.conn.execute("begin")
                 started = True
-                if statements is not None:
-                    for statement, arguments in statements:
-                        self.conn.execute(statement, arguments)
-                elif many:
-                    self.conn.executemany(query, params)
-                elif query and params:
-                    self.conn.execute(query, params)
-                elif query:
-                    self.conn.execute(query)
+                self._execute_statements(query, params, many, statements)
                 self.conn.commit()
                 return
             except BaseException as e:
@@ -326,16 +328,33 @@ class Connection:
                         e.add_note(f"Database rollback failed: {rollback_error}")
                         raise e from rollback_error
                 tries -= 1
-                code = getattr(e, "sqlite_errorcode", None)
-                retryable = isinstance(e, sqlite3.OperationalError) and (
-                    (code is not None and code & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
-                    or (code is None and "locked" in str(e).lower()))
+                retryable = _is_retryable_lock_error(e)
                 if tries > 0 and retryable:
                     time.sleep(0.1)
                 else:
                     if isinstance(e, Exception):
                         log_exception(e)
                     raise
+
+    def _execute_statements(self, query, params, many, statements):
+        """Dispatch statements inside the transaction owned by commit."""
+        if statements is not None:
+            for statement, arguments in statements:
+                self.conn.execute(statement, arguments)
+        elif many:
+            self.conn.executemany(query, params)
+        elif query and params:
+            self.conn.execute(query, params)
+        elif query:
+            self.conn.execute(query)
+
+
+def _is_retryable_lock_error(e):
+    """Recognize SQLite lock contention, including extended error codes."""
+    code = getattr(e, "sqlite_errorcode", None)
+    return isinstance(e, sqlite3.OperationalError) and (
+        (code is not None and code & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
+        or (code is None and "locked" in str(e).lower()))
 
 
 def merge_db(conn_db, import_db_filename, remove=True):
@@ -470,15 +489,20 @@ def join_import_workers(timeout=0.25):
     return stopped
 
 
-def _fetch(path, query, params, method):
-    """Run a read query under the database lock."""
+def _run_locked(path, operation):
+    """Run an operation with the shared connection, lock and error policy."""
     with _database_lock:
         try:
             with Connection(path) as condb:
-                return getattr(condb, method)(query, params)
+                return operation(condb)
         except Exception as e:
             log_exception(e)
             raise
+
+
+def _fetch(path, query, params, method):
+    """Run a read query under the database lock."""
+    return _run_locked(path, lambda condb: getattr(condb, method)(query, params))
 
 
 def fetchall(path, query, params=None):
@@ -518,35 +542,9 @@ def assign_people(people_list):
     logger.debug("people=%s", PEOPLE)
 
 
-def _bind_people(query, params, people):
-    """Build the shared people filter using bound SQL parameters."""
-    clause = ""
-    if people:
-        placeholders = ",".join("?" for _ in people)
-        clause = (
-            # Only generated question-mark placeholders enter the SQL text.
-            "and id in (select picture_id from people, person "  # nosec B608
-            f"where person_id = person.id and name in ({placeholders}))"
-        )
-    return query.replace("{people}", clause), tuple(params) + people
-
-
-def _people_query(fetch, path, query, params=()):
-    """Bind a snapshot of the selected names to a filtered query."""
-    return fetch(path, *_bind_people(query, params, PEOPLE))
-
-
 def _select_eligible_pictures(path, params, *, anniversary=False):
     """Select visible pictures eligible for display, oldest shown first."""
-    date_filter = "and month == ? and day == ?" if anniversary else ""
-    return _people_query(fetchall,
-        path,
-        # The date filter is selected from two fixed SQL fragments.
-        f"select * from pictures where show = 1 "  # nosec B608
-        f"and ( lastShownTS < ? or lastShownTS is NULL ) {date_filter} "
-        "{people} order by lastShownTS asc, timestamp DESC;",
-        params,
-    )
+    return fetchall(path, *photo_queries.eligible_pictures(params, PEOPLE, anniversary=anniversary))
 
 
 def get_this_day(path, older, month, day):
@@ -565,31 +563,22 @@ def choose_older_than(path, older, choose_offset):
     """Select one eligible row using a consistent count and ordered offset."""
     with _database_lock, Connection(path) as conn:
         conn.conn.execute("BEGIN")
-        clause, params = _bind_people(
-            "where show = 1 and (lastShownTS < ? or lastShownTS is NULL) {people}",
-            (older,), PEOPLE)
-        # Clause consists of fixed SQL and generated placeholders; values are bound.
-        count = conn.fetchone(f"select count(*) from pictures {clause}", params)[0]  # nosec B608
+        count_sql, offset_sql, params = photo_queries.eligible_offset_queries(older, PEOPLE)
+        count = conn.fetchone(count_sql, params)[0]
         if not count:
             return None, ""
         offset, name = choose_offset(count)
-        # Same fixed clause and parameter snapshot as the count query.
-        row = conn.fetchone(f"select * from pictures {clause} "  # nosec B608
-                            "order by lastShownTS asc, timestamp DESC limit 1 offset ?",
-                            params + (offset,))
+        row = conn.fetchone(offset_sql, params + (offset,))
         return row, name
 
 
 def _update_picture(path, pict_id, query, value):
     """Update a picture and return its refreshed row under the same lock."""
-    with _database_lock:
-        try:
-            with Connection(path) as condb:
-                condb.execute(query, (value, pict_id))
-                return condb.fetchone("select * from pictures where id = ?;", (pict_id,))
-        except Exception as e:
-            log_exception(e)
-            raise
+    def update(condb):
+        condb.execute(query, (value, pict_id))
+        return condb.fetchone("select * from pictures where id = ?;", (pict_id,))
+
+    return _run_locked(path, update)
 
 
 def update_last_shown_ts(path, pict_id, last_shown_ts):
@@ -618,16 +607,7 @@ def remove_missing_picture(path, picture_path):
 
 def get_shown_index(path, row, unavailable=()):
     """Get index of picture being shown"""
-    if IN_REVIEW:
-        condition, value = "show=0 and timestamp >= ?", row["timestamp"]
-    else:
-        condition, value = "lastShownTS >= ?", row["lastShownTS"]
-    if unavailable:
-        condition += " and path not in (" + ",".join("?" for _ in unavailable) + ")"
-    index = _people_query(fetchone, path,
-        # Condition is fixed SQL plus generated placeholders.
-        f"select count(*) from pictures where {condition} {{people}}", (value, *unavailable)  # nosec B608
-    )[0]
+    index = fetchone(path, *photo_queries.shown_index(row, unavailable, IN_REVIEW, PEOPLE))[0]
     return max(1, index)
 
 
@@ -648,54 +628,14 @@ def get_num_new_past_days(path, days):
 
 def get_num_displayed(path, unavailable=()):
     """Get number displayed"""
-    if unavailable:
-        clause = "path not in (" + ",".join("?" for _ in unavailable) + ")"
-        if IN_REVIEW:
-            # Exclusion clause contains only generated placeholders.
-            query = "select count(*) from pictures where show=0 and " + clause + " {people}"  # nosec B608
-        else:
-            # Exclusion clause contains only generated placeholders.
-            query = ("select count(*) from (select path from pictures where lastShownTS is not NULL "  # nosec B608
-                     "{people} order by lastShownTS desc limit 99) where " + clause)
-            # People parameters precede the outer exclusion parameters.
-            sql, params = _bind_people(query, (), PEOPLE)
-            return fetchone(path, sql, (*params, *unavailable))[0]
-        return _people_query(fetchone, path, query, unavailable)[0]
-    if IN_REVIEW:
-        return _people_query(fetchone,
-            path, """select count(*) from pictures where show = 0 {people}"""
-        )[0]
-    return _people_query(fetchone,
-        path,
-        (
-            "select count(*) from (select 1 from pictures "
-            "where lastShownTS is not NULL {people} limit 99)"
-        ),
-    )[0]
+    return fetchone(path, *photo_queries.num_displayed(unavailable, IN_REVIEW, PEOPLE))[0]
 
 
 def prior(path, row):
-    """Get previous picture info"""
+    """Get previous picture info."""
     if IN_REVIEW:
-        return _people_query(fetchone,
-            path,
-            (
-                "SELECT * FROM pictures "
-                "WHERE show = 0 and timestamp > ? {people} "
-                "ORDER by timestamp ASC limit 1;"
-            ),
-            (row["timestamp"],),
-        )
-
-    new_row = _people_query(fetchone,
-        path,
-        (
-            "SELECT * FROM pictures "
-            "WHERE lastShownTS < ? {people} "
-            "ORDER by lastShownTS DESC limit 1;"
-        ),
-        (row["lastShownTS"],),
-    )
+        return fetchone(path, *photo_queries.prior(row, True, PEOPLE))
+    new_row = fetchone(path, *photo_queries.prior(row, False, PEOPLE))
     if new_row is None:
         return None
     return new_row if get_shown_index(path, new_row) <= 99 else row
@@ -703,67 +643,20 @@ def prior(path, row):
 
 # pylint: disable=redefined-builtin
 def next(path, row):
-    """Get next picture info"""
-    if IN_REVIEW:
-        return _people_query(fetchone,
-            path,
-            (
-                "SELECT * FROM pictures "
-                "WHERE show = 0 and timestamp < ? {people} "
-                "ORDER by timestamp DESC limit 1;"
-            ),
-            (row["timestamp"],),
-        )
-
-    return _people_query(fetchone,
-        path,
-        (
-            "SELECT * FROM pictures "
-            "WHERE lastShownTS > ? {people} "
-            "ORDER by lastShownTS ASC limit 1;"
-        ),
-        (row["lastShownTS"],),
-    )
+    """Get next picture info."""
+    return fetchone(path, *photo_queries.next_picture(row, IN_REVIEW, PEOPLE))
 
 
 def home(path, _row):
-    """Get first picture info"""
-    if IN_REVIEW:
-        return _people_query(fetchone,
-            path,
-            (
-                "select * from pictures "
-                "where show = 0 {people} "
-                "order by timestamp desc limit 1;"
-            ),
-        )
-
-    return _people_query(fetchone,
-        path,
-        (
-            "select * from pictures "
-            "where lastShownTS is not null {people} "
-            "order by lastShownTS desc limit 1;"
-        ),
-    )
+    """Get first picture info."""
+    return fetchone(path, *photo_queries.home(IN_REVIEW, PEOPLE))
 
 
 def end(path, _row):
-    """Get last picture info"""
+    """Get last picture info."""
     if IN_REVIEW:
-        return _people_query(fetchone,
-            path,
-            """select * from pictures where show = 0 {people} order by timestamp asc limit 1;""",
-        )
-
-    rows = _people_query(fetchall,
-        path,
-        (
-            "select * from pictures "
-            "where lastShownTS is not null {people} "
-            "order by lastShownTS desc limit 99;"
-        ),
-    )
+        return fetchone(path, *photo_queries.end(True, PEOPLE))
+    rows = fetchall(path, *photo_queries.end(False, PEOPLE))
     return rows[-1] if rows else None
 
 
@@ -773,18 +666,6 @@ def get_by_id(path, pict_id):
 
 
 # pylint: disable=global-statement,too-many-locals,too-many-statements,too-many-branches
-def _raise_walk_error(error):
-    raise error
-
-
-def find_files(directory, pattern):
-    if directory:
-        for root, _dirs, files in os.walk(directory, followlinks=True, onerror=_raise_walk_error):
-            for basename in files:
-                if fnmatch.fnmatch(basename, pattern):
-                    filename = os.path.join(root, basename)
-                    yield filename
-
 def dump(xmp):
     for key, entries in xmp.items():
         for index, entry in enumerate(entries):
@@ -794,113 +675,99 @@ def dump(xmp):
 
 
 def get_time_info(xmp, filename):
-    try:
-        for namespace, field in (
-            ("http://www.video/", "video:DateTimeOriginal"),
-            ("http://ns.adobe.com/exif/1.0/", "exif:DateTimeOriginal"),
-            ("http://ns.adobe.com/photoshop/1.0/", "photoshop:DateCreated"),
-            ("http://ns.adobe.com/xap/1.0/", "xmp:CreateDate"),
-        ):
-            time_str = [kv[1] for kv in xmp.get(namespace, ())
-                        if kv[0] == field]
-            if time_str:
-                break
+    """Interpret metadata with the current database exception reporter."""
+    return photo_metadata.get_time_info(xmp, filename, log_exception)
 
-        (year, month, day, ts) = (None, None, None, None)
 
-        if not time_str:
-            m = re.match(
-                r"^.*(\d{4})\D(\d{2})\D(\d{2})\D(\d{2})\D(\d{2})\D(\d{2}).*$",
-                filename,
-            )
-            if m:
-                year = int(m.group(1))
-                month = int(m.group(2))
-                day = int(m.group(3))
-                hour = int(m.group(4))
-                mins = int(m.group(5))
-                secs = int(m.group(6))
-                ts = datetime.datetime.strptime(
-                    "{0:04d}-{1:02d}-{2:02d}T{3:02d}:{4:02d}:{5:02d}".format(
-                        year, month, day, hour, mins, secs
-                    ),
-                    "%Y-%m-%dT%H:%M:%S",
+def _resolve_legacy_scan_path(condb, path):
+    """Preserve the legacy path on a failed rename, or remove its stale row."""
+    old_path = re.sub(r"[0-9]{4}/[0-9]{4}-[0-9]{2}/", r"", path)
+    # update to new path
+    if old_path != path:
+        rowid = condb.fetchone(
+            "select id from pictures where path = ?", (old_path,)
+        )
+        if rowid is not None:
+            if os.path.exists(old_path):
+                logger.info(f"Updating path from {old_path} to {path}")
+                try:
+                    condb.execute(
+                        "update pictures set path=? where path = ?",
+                        (
+                            path,
+                            old_path,
+                        ),
+                    )
+                # pylint: disable=broad-exception-caught
+                except Exception as e:
+                    log_exception(
+                        e,
+                        f"Unable to update path from {old_path} to {path}",
+                    )
+                    path = old_path
+            else:
+                condb.execute(
+                    "delete from pictures where id = ?", (rowid[0],)
                 )
 
-        if time_str and len(time_str) == 1:
-            time_str = re.sub(r"(\.\d+|-\d+:\d+)$", "", time_str[0])
-            time_str = re.sub(r"--", "-0", time_str)
-            time_str = re.sub(r"T[3-9]", "T0", time_str)
-            if not re.match(r".*T[^:]+:[^:]+:[^:]+$", time_str):
-                time_str += ":00"
-            time_str = re.sub(
-                r"^([0-9]{4})[^-]([0-9]{2})[^-]([0-9]{2})(T.*)$",
-                r"\1-\2-\3\4",
-                time_str,
+    return path
+
+
+def _sync_scan_people(condb, rowid, names):
+    """Reconcile tagged people; an empty subject list leaves existing tags intact."""
+    if names:
+        for row in condb.fetchall(
+            (
+                "select name,people.id "
+                "from people,person "
+                "where person.id = person_id and picture_id = ?"
+            ),
+            (rowid,),
+        ):
+            if row[0] not in names:
+                logger.debug("-db %s", row[0])
+                condb.execute("delete from people where id = ?", (row[1],))
+            else:
+                logger.debug("=nm %s", row[0])
+                names.remove(row[0])
+
+        for name in names:
+            logger.debug("+++ %s", name)
+            condb.execute(
+                """insert or ignore into person (name)
+                values (?)""",
+                (name,),
             )
-            time_str = re.sub(
-                r"^.*([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}).*$",
-                r"\1",
-                time_str,
+            condb.execute(
+                """insert or ignore into people (person_id, picture_id)
+                select id, ? from person where name = ?""",
+                (rowid, name),
             )
-            values = re.split(r"[-T:]+", time_str)
-            (year, month, day) = [int(i) for i in values[0:3]]
-            try:
-                ts = datetime.datetime.strptime(time_str, "%Y-%m-%dT%H:%M:%S")
-            # pylint: disable=broad-exception-caught
-            except Exception as e:
-                (year, month, day, ts) = (None, None, None, None)
-                log_exception(e, f"time_str='{time_str}':filename='{filename}'")
-
-        if (year, month, day, ts) == (None, None, None, None):
-            # Fall back to the file modification time.
-            fname = pathlib.Path(filename)
-            ts = datetime.datetime.fromtimestamp(fname.stat().st_mtime)
-            year = ts.year
-            month = ts.month
-            day = ts.day
-    # pylint: disable=broad-exception-caught
-    except Exception as e:
-        (year, month, day, ts) = (None, None, None, None)
-        log_exception(e)
-
-    return (year, month, day, ts)
-
-def _load_legacy_settings(db_load_old_json, frame_file, exclude_file):
-    old_json = {"doNotShow": {}, "rotate": {}}
-    if db_load_old_json:
-        with open(frame_file, encoding="utf-8") as frame_handle:
-            old_json = json.load(frame_handle)
-
-        with open(exclude_file, encoding="utf-8") as f:
-            for line in f:
-                old_json["doNotShow"][line.rstrip()] = True
-
-    return old_json
 
 
-def _person_name_rules(settings):
-    """Compile optional ordered regex substitutions before scanning."""
-    try:
-        rules = settings.get("PERSON_NAME_RULES", [[r"\s+&\s+", "&", False]])
-        if not isinstance(rules, list):
-            raise ValueError
-        compiled = []
-        for pattern, replacement, ignore_case in rules:
-            if not isinstance(pattern, str) or not isinstance(replacement, str) or type(ignore_case) is not bool:
-                raise ValueError
-            regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
-            regex.sub(replacement, "")  # Validate replacement syntax before scanning.
-            compiled.append((regex, replacement))
-        return compiled
-    except (ValueError, TypeError, re.error, IndexError, SyntaxError):
-        raise ConfigurationError("Invalid PERSON_NAME_RULES") from None
-
-
-def _normalize_person_name(name, rules):
-    for pattern, replacement in rules:
-        name = pattern.sub(replacement, name)
-    return name
+def _store_scanned_picture(condb, path, time_info, names, old_json):
+    """Store a scanned photo and reconcile its people using the open connection."""
+    year, month, day, timestamp = time_info
+    path = _resolve_legacy_scan_path(condb, path)
+    show = (
+        "Backcountry2013" not in names
+        and "Basement 2018" not in names
+        and path not in old_json["doNotShow"]
+    )
+    rotation = old_json["rotate"].get(path, 0)
+    condb.execute(
+        (
+            "insert or ignore into pictures "
+            "(path, timestamp, year, month, day, rotation, show) "
+            "values (?, ?, ?, ?, ?, ?, ?)"
+        ),
+        (path, timestamp, year, month, day, rotation, show),
+    )
+    rowid = condb.fetchone(
+        "select id from pictures where path = ?", (path,)
+    )[0]
+    logger.debug((rowid, path, timestamp, year, month, day, rotation, show))
+    _sync_scan_people(condb, rowid, names)
 
 
 def _scan_files(local_dir, scan_regexp, old_json, scan_connection, name_rules):
@@ -916,18 +783,7 @@ def _scan_files(local_dir, scan_regexp, old_json, scan_connection, name_rules):
         xmp = file_to_dict(filename)
         logger.debug(filename)
 
-        names = sorted(
-            {
-                _normalize_person_name(x[1], name_rules)
-                for x in xmp.get("http://purl.org/dc/elements/1.1/", [])
-                if (
-                    re.match(r".*subject\[.*", x[0])
-                    and x[1] != "Photo Stream"
-                    and x[1] != "People"
-                    and not re.search("ignore", x[1], re.IGNORECASE)
-                )
-            }
-        )
+        names = _scan_person_names(xmp, name_rules)
 
         filename = re.sub("12:00:00:00", "12:00:00", filename)
         (year, month, day, timestamp) = get_time_info(xmp, filename)
@@ -939,83 +795,8 @@ def _scan_files(local_dir, scan_regexp, old_json, scan_connection, name_rules):
         if num_files_processed % 1000 == 0:
             logger.info(f"Processed #{num_files_processed} files")
         path = filename.replace(local_dir, "")
-        old_path = re.sub(r"[0-9]{4}/[0-9]{4}-[0-9]{2}/", r"", path)
         with scan_connection() as condb:
-            # update to new path
-            if old_path != path:
-                rowid = condb.fetchone(
-                    "select id from pictures where path = ?", (old_path,)
-                )
-                if rowid is not None:
-                    if os.path.exists(old_path):
-                        logger.info(f"Updating path from {old_path} to {path}")
-                        try:
-                            condb.execute(
-                                "update pictures set path=? where path = ?",
-                                (
-                                    path,
-                                    old_path,
-                                ),
-                            )
-                        # pylint: disable=broad-exception-caught
-                        except Exception as e:
-                            log_exception(
-                                e,
-                                f"Unable to update path from {old_path} to {path}",
-                            )
-                            path = old_path
-                    else:
-                        condb.execute(
-                            "delete from pictures where id = ?", (rowid[0],)
-                        )
-
-            show = (
-                "Backcountry2013" not in names
-                and "Basement 2018" not in names
-                and path not in old_json["doNotShow"]
-            )
-            rotation = old_json["rotate"].get(path, 0)
-            condb.execute(
-                (
-                    "insert or ignore into pictures "
-                    "(path, timestamp, year, month, day, rotation, show) "
-                    "values (?, ?, ?, ?, ?, ?, ?)"
-                ),
-                (path, timestamp, year, month, day, rotation, show),
-            )
-            rowid = condb.fetchone(
-                "select id from pictures where path = ?", (path,)
-            )[0]
-            logger.debug((rowid, path, timestamp, year, month, day, rotation, show))
-
-            if names:
-                for row in condb.fetchall(
-                    (
-                        "select name,people.id "
-                        "from people,person "
-                        "where person.id = person_id and picture_id = ?"
-                    ),
-                    (rowid,),
-                ):
-                    if row[0] not in names:
-                        logger.debug("-db %s", row[0])
-                        condb.execute("delete from people where id = ?", (row[1],))
-                    else:
-                        logger.debug("=nm %s", row[0])
-                        names.remove(row[0])
-
-                for name in names:
-                    logger.debug("+++ %s", name)
-                    condb.execute(
-                        """insert or ignore into person (name)
-                        values (?)""",
-                        (name,),
-                    )
-                    condb.execute(
-                        """insert or ignore into people (person_id, picture_id)
-                        select id, ? from person where name = ?""",
-                        (rowid, name),
-                    )
+            _store_scanned_picture(condb, path, (year, month, day, timestamp), names, old_json)
 
     return num_files_processed
 
@@ -1048,9 +829,9 @@ def _finish_scan(local_dir, scan_connection):
     for p in paths:
         try:
             os.stat(os.path.join(local_dir, p[0]))
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
             if not os.path.isdir(local_dir):
-                raise OSError(f"Photo directory unavailable: {local_dir}")
+                raise OSError(f"Photo directory unavailable: {local_dir}") from exc
             logger.debug("--- %s", p[0])
             with scan_connection() as condb:
                 condb.commit(statements=(
@@ -1098,13 +879,7 @@ def main():
     if db_log_file and not os.path.exists(os.path.dirname(db_log_file)):
         db_log_file = fallback_log_path("picturesDB.log")
 
-    scan_regexp_str = ""
-    for ext in scan_exts:
-        if scan_regexp_str:
-            scan_regexp_str += "|"
-        scan_regexp_str += re.sub(r"\.", r"\\.", ext)
-    scan_regexp_str = ".*(" + scan_regexp_str + ")$"
-    scan_regexp = re.compile(scan_regexp_str, re.IGNORECASE)
+    scan_regexp = photo_scanner.compile_scan_pattern(scan_exts)
     print(f"See {db_log_file}")
 
     logger = UnbufferedLogger(db_log_file, debug, trace, also_stdout, startend)
@@ -1124,17 +899,6 @@ def main():
     logger.info("STARTEND         = %s", startend)
     logger.info("TRACE            = %s", trace)
 
-    shared_db = None
-
-    def scan_connection():
-        nonlocal shared_db
-        # Import-enabled connections check for pending external updates on open.
-        if IMPORT_DIR:
-            return Connection(frame_db)
-        if shared_db is None:
-            shared_db = Connection(frame_db)
-        return nullcontext(shared_db)
-
     def quit_cleanly(signum=1, _frame=None):
         # pylint: disable=global-statement
         global THREAD_QUIT
@@ -1146,24 +910,23 @@ def main():
     signal.signal(signal.SIGQUIT, quit_cleanly)
 
     ret_val = 0
-    try:
+    with photo_scanner.scan_connections(
+        lambda: Connection(frame_db), lambda: bool(IMPORT_DIR)
+    ) as scan_connection:
+        try:
+            old_json = photo_scanner.load_legacy_settings(db_load_old_json, frame_file, exclude_file)
 
-        old_json = _load_legacy_settings(db_load_old_json, frame_file, exclude_file)
+            num_files_processed = _scan_files(local_dir, scan_regexp, old_json, scan_connection, name_rules)
 
-        num_files_processed = _scan_files(local_dir, scan_regexp, old_json, scan_connection, name_rules)
+            logger.info(f"Total Files Processed #{num_files_processed}")
 
-        logger.info(f"Total Files Processed #{num_files_processed}")
+            _finish_scan(local_dir, scan_connection)
 
-        _finish_scan(local_dir, scan_connection)
-
-    except OSError as exc:
-        logger.error(f"Scan incomplete: {exc}")
-        ret_val = 1
-    except KeyboardInterrupt:
-        ret_val = 1
-    finally:
-        if shared_db is not None:
-            shared_db.close()
+        except OSError as exc:
+            logger.error(f"Scan incomplete: {exc}")
+            ret_val = 1
+        except KeyboardInterrupt:
+            ret_val = 1
 
     logger.info(f"Done({ret_val})")
 

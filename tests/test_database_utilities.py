@@ -1,5 +1,5 @@
-from contextlib import closing
 """Exercise real database utilities without production services or files."""
+from contextlib import closing
 from pictureframe import push_notifications
 import datetime
 import sqlite3
@@ -24,7 +24,7 @@ class DatabaseUtilityTests(unittest.TestCase):
         original_import = builtins.__import__
         for error in (ImportError("libxmp missing"), OSError("libexempi missing")):
             with self.subTest(error=type(error).__name__):
-                def import_without_xmp(name, *args, **kwargs):
+                def import_without_xmp(name, *args, error=error, **kwargs):
                     if name == "libxmp.utils":
                         raise error
                     return original_import(name, *args, **kwargs)
@@ -133,6 +133,55 @@ class DatabaseUtilityTests(unittest.TestCase):
         self.assertEqual(conn.conn.execute.call_args_list,
                          [unittest.mock.call('begin'), unittest.mock.call('select ?', (42,))])
         conn.conn.commit.assert_called_once()
+
+    def test_real_lock_contention_rolls_back_before_retry(self):
+        db = self.db
+        root = temporary_root(self)
+        path = str(root / 'locked.db')
+        with db.Connection(path, copy=False, import_db=False, timeout=0) as conn, \
+             closing(sqlite3.connect(path, timeout=0)) as blocker:
+            blocker.execute('BEGIN IMMEDIATE')
+            blocker.execute("insert into person(name) values ('uncommitted')")
+            trace = []
+            conn.conn.set_trace_callback(trace.append)
+
+            def release_lock(delay):
+                self.assertEqual(delay, 0.1)
+                self.assertFalse(conn.conn.in_transaction)
+                self.assertEqual(trace[-1].upper(), 'ROLLBACK')
+                blocker.rollback()
+
+            with patch.object(db.time, 'sleep', side_effect=release_lock) as sleep:
+                conn.commit('insert into person(name) values (?)', ('committed',), tries=2)
+            conn.conn.set_trace_callback(None)
+            sleep.assert_called_once_with(0.1)
+            self.assertEqual([sql.upper() for sql in trace], [
+                'BEGIN', "INSERT INTO PERSON(NAME) VALUES ('COMMITTED')", 'ROLLBACK',
+                'BEGIN', "INSERT INTO PERSON(NAME) VALUES ('COMMITTED')", 'COMMIT'])
+            self.assertEqual([row[0] for row in conn.fetchall('select name from person')], ['committed'])
+        db.log_exception.assert_not_called()
+
+    def test_explicit_batch_precedence_and_commit_failure(self):
+        db = self.db
+        conn = db.Connection.__new__(db.Connection)
+        conn.conn = Mock()
+        # Explicit empty batch overrides both the many flag and the query.
+        conn.commit('unused', (42,), many=True, statements=())
+        conn.conn.execute.assert_called_once_with('begin')
+        conn.conn.executemany.assert_not_called()
+        conn.conn.commit.assert_called_once_with()
+        conn.conn.reset_mock()
+        failure = sqlite3.OperationalError('locked in text but not in error code')
+        failure.sqlite_errorcode = sqlite3.SQLITE_READONLY
+        conn.conn.commit.side_effect = failure
+        with patch.object(db.time, 'sleep') as sleep, self.assertRaises(sqlite3.OperationalError) as caught:
+            conn.commit('select 1', tries=3)
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(conn.conn.method_calls, [
+            unittest.mock.call.execute('begin'), unittest.mock.call.execute('select 1'),
+            unittest.mock.call.commit(), unittest.mock.call.rollback()])
+        sleep.assert_not_called()
+        db.log_exception.assert_called_once_with(failure)
 
     def test_copy_success_and_failure(self):
         self.db.logger = Mock()

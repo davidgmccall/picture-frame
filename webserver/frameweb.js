@@ -5,9 +5,10 @@ const port = 8000
 
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { readConfig } = require('./server-config');
+const { readConfig, accessGuard, commandOrigin } = require('./server-config');
+const config = readConfig();
 const { debug: DEBUG, logFile: LOG_FILE, webLogFile: WEBSERVER_LOG_FILE,
-  webDir: WEB_DIR, waitSecs: WAIT_SECS } = readConfig();
+  webDir: WEB_DIR, waitSecs: WAIT_SECS } = config;
 const { createLogger } = require('./rolling-log');
 const log = createLogger(WEBSERVER_LOG_FILE, DEBUG);
 log.clean();
@@ -35,10 +36,23 @@ let state = {
 const START_DATE_TS  = new Date();
 const START_DATE_STR = "Started on " + START_DATE_TS.toISOString().replace(/[A-Z]/g, " ").replace(/:\d+\.\d+/,'');
 app.disable('x-powered-by');
-app.use('/icons', express.static(path.join(__dirname, 'icons')));
-app.use('/favicon', express.static(path.join(__dirname, 'favicon')));
+app.set('query parser', false);
+app.use((req, res, next) => {
+  res.set({
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+  });
+  next();
+});
+app.use((req, res, next) => accessGuard(config, req, res, next));
+app.use('/icons', express.static(path.join(__dirname, 'icons'), { cacheControl: false }));
+app.use('/favicon', express.static(path.join(__dirname, 'favicon'), { cacheControl: false }));
 for (const asset of ['frame.html', 'frame.css', 'frame.js']) {
-  app.get('/' + asset, (req, res) => res.sendFile(asset, { root: __dirname }));
+  app.get('/' + asset, (req, res) => res.sendFile(asset, { root: __dirname, cacheControl: false }));
 }
 
 function remainingSecs() {
@@ -104,12 +118,37 @@ function forwardCommand(command) {
   });
 }
 
-function putQueueRoute(req, res) {
-  // HEAD requests must never execute a command.
-  if (req.method !== 'GET') return res.sendStatus(405);
-  const command = ({ '/import': '/importDB', '/export': '/exportDB' })[req.path] || req.url;
+// The header is a browser request-forgery barrier, not a credential.
+function putQueueRoute(route, req, res) {
+  if (req.method !== 'POST') return res.set('Allow', 'POST').sendStatus(405);
+  const origin = req.get('Origin');
+  const site = req.get('Sec-Fetch-Site');
+  if (req.get('X-Frame-Command') !== '1' ||
+      (origin !== undefined && origin !== commandOrigin(config, req)) ||
+      (site !== undefined && site !== 'same-origin')) {
+    return res.sendStatus(403);
+  }
+  if (['/reboot', '/shutdown'].includes(route) && req.get('X-Frame-Power') !== 'confirmed') {
+    return res.sendStatus(403);
+  }
+  if (req.url.length > 4096) return res.sendStatus(400);
+  let command = ({ '/import': '/importDB', '/export': '/exportDB' })[route] || route;
+  if (route === '/selectGroup' || route === '/selectPerson') {
+    const group = route === '/selectGroup';
+    const key = group ? 'group' : 'person';
+    const match = new RegExp(`^${route}\\?${key}=([^&]+)$`).exec(req.url);
+    if (!match) return res.sendStatus(400);
+    let value;
+    try { value = decodeURIComponent(match[1].replace(/\+/g, ' ')); }
+    catch { return res.sendStatus(400); }
+    const choices = group ? ['Any', 'Other', ...state.groupNames] : state.peopleNames;
+    if (/[\x00-\x1f\x7f]/.test(value) || !choices.includes(value)) return res.sendStatus(400);
+    command = `${route}?${key}=${encodeURIComponent(value)}`;
+  } else if (req.url !== route) {
+    return res.sendStatus(400);
+  }
   forwardCommand(command);
-  curHashRoute(req,res);
+  curHashRoute(req, res);
 }
 
 app.get('/curImage', curImageRoute);
@@ -119,30 +158,20 @@ const commandRoutes = [
   '/stop', '/start', '/doNotShow', '/show', '/first',
   '/previous', '/next', '/last', '/r90', '/rm90',
   '/r180', '/import', '/export', '/review', '/restart',
-  '/selectGroup', '/selectPerson', '/noop',
+  '/selectGroup', '/selectPerson', '/noop', '/reboot', '/shutdown',
 ];
-for (const route of commandRoutes) app.get(route, putQueueRoute);
-
-// Power controls are deliberately separate from the legacy GET commands.
-for (const route of ['/reboot', '/shutdown']) {
-  app.post(route, (req, res) => {
-    if (req.get('X-Frame-Power') !== 'confirmed' ||
-        (req.get('Origin') && req.get('Origin') !== `${req.protocol}://${req.get('Host')}`)) {
-      return res.sendStatus(403);
-    }
-    forwardCommand(route);
-    curHashRoute(req, res);
-  });
+for (const route of commandRoutes) {
+  app.all(route, (req, res) => putQueueRoute(route, req, res));
 }
 
 app.get('/', function(req, res){
-    res.sendFile('frame.html', { root: __dirname });
+    res.sendFile('frame.html', { root: __dirname, cacheControl: false });
 });
 
 let server = null;
 let stopping = false;
 function start() {
-  server = app.listen(port);
+  server = app.listen(port, config.bindAddress);
   stopping = false;
 }
 start()

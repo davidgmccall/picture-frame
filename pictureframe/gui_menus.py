@@ -23,6 +23,8 @@ def getAnimationMenu(self, menu, resetRestartTS):
         self.animationMenu.add_command(command=self.queryViewDuration,
                                        underline=0)
         self.animationMenu.add_command(label="Force Collage", command=self.forceCollage)
+        self.animationMenu.add_command(command=self.toggleCollage)
+        self.setAllowCollage(self.allowCollage)
         self.setViewDuration(self.viewDuration)
         self.setAnimation(self.animate)
     return self.animationMenu

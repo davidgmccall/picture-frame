@@ -190,10 +190,108 @@ class ImageTests(unittest.TestCase):
             adjusted = Image.new('RGB', (20, 20), (12, 34, 56))
             with patch.object(fi.ImageEnhance, 'Brightness') as enhance:
                 enhance.return_value.enhance.return_value = adjusted
-                result = fi.load_picture(path, lambda: 0.5, Mock())
+                result = fi.load_picture(path, lambda: 2.5, Mock())
             with self.assertRaises(ValueError):
                 adjusted.getpixel((0, 0))
             self.assertEqual(result.getpixel((0, 0)), (12, 34, 56, 255))
+
+    def test_rgba_brightness_exact_pixels_alpha_and_metadata(self):
+        from contextlib import closing
+        from PIL import ImageEnhance
+        from PIL.PngImagePlugin import PngInfo
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'source.png'
+            info = PngInfo()
+            info.add_text('Comment', 'brightness metadata')
+            # Every channel value and every alpha value, including hidden RGB.
+            with closing(Image.new('RGBA', (256, 4))) as source:
+                source.putdata([(v, 255 - v, (v * 17) % 256, (0, 128, 255, v)[row])
+                                for row in range(4) for v in range(256)])
+                source.save(path, pnginfo=info, dpi=(96, 96))
+            with closing(Image.open(path)) as source:
+                source.load()
+                original = source.tobytes(), source.info.copy()
+                for factor in (-0.5, 0, 0.000001, 0.1, 0.6, 0.999999,
+                               1, 1.000001, 1.2, 2, 2.5):
+                    with self.subTest(factor=factor):
+                        # The existing neutral shortcut preserves source metadata.
+                        reference = source.copy() if factor == 1 else ImageEnhance.Brightness(source).enhance(factor)
+                        with closing(reference):
+                            with closing(reference.convert('RGBA')) as expected:
+                                error = Mock()
+                                with patch.object(fi, '_adjust_rgba', wraps=fi._adjust_rgba) as lut:
+                                    with closing(fi.load_picture(path, lambda factor=factor: factor, error)) as actual:
+                                        self.assertEqual(actual.tobytes(), expected.tobytes())
+                                        self.assertEqual(actual.info, expected.info)
+                                        self.assertEqual(actual.mode, 'RGBA')
+                                    self.assertEqual(lut.call_count, int(0 <= factor <= 2 and factor != 1))
+                                error.assert_not_called()
+                        self.assertEqual((source.tobytes(), source.info), original)
+
+    def test_rgba_brightness_transfers_detached_result_and_closes_original(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        source = Image.new('RGBA', (10, 10), (100, 80, 60, 17))
+        adjusted = fi._adjust_rgba(source, 0.5)
+        self.assertIsNot(adjusted, source)
+        with patch.object(fi, '_open_decoded', return_value=source), \
+             patch.object(fi, '_adjust_rgba', return_value=adjusted), \
+             patch.object(adjusted, 'convert', side_effect=AssertionError('extra copy')):
+            with closing(fi.load_picture('unused', lambda: 0.5, Mock())) as result:
+                self.assertIs(result, adjusted)
+                self.assertEqual(result.getpixel((0, 0)), (50, 40, 30, 17))
+                with self.assertRaises(ValueError):
+                    source.getpixel((0, 0))
+        with self.assertRaises(ValueError):
+            adjusted.getpixel((0, 0))
+
+    def test_rgba_brightness_point_failure_falls_back_and_closes_original(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        source = Image.new('RGBA', (10, 10), (100, 80, 60, 17))
+        source.info['Comment'] = 'retained on fallback'
+        failure = OSError('point failed')
+        error = Mock()
+        with patch.object(fi, '_open_decoded', return_value=source), \
+             patch.object(source, 'point', side_effect=failure):
+            with closing(fi.load_picture('unused', lambda: 0.5, error)) as actual:
+                self.assertIsNot(actual, source)
+                self.assertEqual(actual.getpixel((0, 0)), (100, 80, 60, 17))
+                self.assertEqual(actual.info, {'Comment': 'retained on fallback'})
+        error.assert_called_once_with(failure)
+        with self.assertRaises(ValueError):
+            source.getpixel((0, 0))
+
+    def test_brightness_conversion_failure_closes_original_and_adjusted(self):
+        from unittest.mock import patch
+        source = Image.new('RGB', (10, 10))
+        adjusted = source.copy()
+        with patch.object(fi, '_open_decoded', return_value=source), \
+             patch.object(fi, '_adjust_rgb', return_value=adjusted), \
+             patch.object(adjusted, 'convert', side_effect=OSError('conversion failed')):
+            error = Mock()
+            with self.assertRaisesRegex(OSError, 'conversion failed'):
+                fi.load_picture('unused', lambda: 0.5, error)
+            error.assert_not_called()
+        for image in (source, adjusted):
+            with self.assertRaises(ValueError):
+                image.getpixel((0, 0))
+
+    def test_rgba_brightness_shares_bounded_rgb_table_cache(self):
+        from contextlib import closing
+        fi._brightness_table.cache_clear()
+        self.addCleanup(fi._brightness_table.cache_clear)
+        with closing(Image.new('RGB', (10, 10))) as rgb, \
+             closing(Image.new('RGBA', (10, 10), (0, 0, 0, 128))) as rgba:
+            with closing(fi._adjust_rgb(rgb, 0.5)), closing(fi._adjust_rgba(rgba, 0.5)):
+                pass
+            cache = fi._brightness_table.cache_info()
+            self.assertEqual((cache.hits, cache.misses, cache.currsize), (1, 1, 1))
+            for i in range(40):
+                with closing(fi._adjust_rgba(rgba, i / 40)) as adjusted:
+                    self.assertEqual(adjusted.getpixel((0, 0))[3], 128)
+            self.assertEqual(fi._brightness_table.cache_info().currsize, 32)
 
     def test_rgb_brightness_matches_pillow(self):
         from PIL import ImageEnhance
@@ -207,7 +305,7 @@ class ImageTests(unittest.TestCase):
                         with self.subTest(mode=mode, factor=factor):
                             with ImageEnhance.Brightness(source).enhance(factor) as adjusted, adjusted.convert('RGBA') as expected:
                                 error = Mock()
-                                with fi.load_picture(path, lambda: factor, error) as actual:
+                                with fi.load_picture(path, lambda factor=factor: factor, error) as actual:
                                     self.assertEqual(actual.tobytes(), expected.tobytes())
                                 error.assert_not_called()
 
@@ -233,6 +331,85 @@ class ImageTests(unittest.TestCase):
                             self.assertEqual(actual.tobytes(), expected.tobytes())
                     self.assertEqual(source.getextrema()[3], (alpha, alpha))
 
+    def test_rgba_resize_mixed_alpha_matches_pillow_and_preserves_source(self):
+        import random
+        rng = random.Random(170)
+        for dimensions in ((127, 93), (13, 57), (57, 13)):
+            with Image.frombytes('RGB', dimensions, rng.randbytes(dimensions[0] * dimensions[1] * 3)) as rgb:
+                with rgb.convert('RGBA') as source:
+                    for coordinate, alpha in (((0, 0), 254),
+                                              ((dimensions[0] - 1, dimensions[1] - 1), 0),
+                                              ((dimensions[0] // 2, dimensions[1] // 2), 128)):
+                        source.putalpha(255)
+                        source.putpixel(coordinate, (*source.getpixel(coordinate)[:3], alpha))
+                        original = source.tobytes()
+                        for size in ((11, 19), (191, 141), (71, 31)):
+                            with self.subTest(dimensions=dimensions, coordinate=coordinate, alpha=alpha, size=size):
+                                with source.resize(size, Image.Resampling.BILINEAR) as expected, fi.resize_for_display(source, *size) as actual:
+                                    self.assertIsNot(actual, source)
+                                    self.assertEqual((actual.mode, actual.size), (expected.mode, expected.size))
+                                    self.assertEqual(actual.tobytes(), expected.tobytes())
+                                self.assertEqual(source.tobytes(), original)
+
+    def test_rgba_resize_opacity_rechecked_after_source_mutation(self):
+        from unittest.mock import patch
+        with Image.new('RGBA', (43, 31), (37, 91, 153, 255)) as source:
+            for alpha in (255, 128, 255):
+                source.putpixel((42, 30), (37, 91, 153, alpha))
+                with source.resize((21, 17), Image.Resampling.BILINEAR) as expected:
+                    with patch.object(source, 'convert', wraps=source.convert) as convert:
+                        with fi.resize_for_display(source, 21, 17) as actual:
+                            self.assertEqual(actual.tobytes(), expected.tobytes())
+                        # Native RGBA resize uses premultiplied RGBa, not RGB.
+                        self.assertEqual(any(call.args == ('RGB',) for call in convert.call_args_list), alpha == 255)
+
+    def test_rgba_resize_closes_alpha_before_resizing(self):
+        from unittest.mock import patch
+        for opacity in (255, 128):
+            with self.subTest(opacity=opacity), Image.new('RGBA', (43, 31), (1, 2, 3, opacity)) as source:
+                alpha = source.getchannel('A')
+                method = 'convert' if opacity == 255 else 'resize'
+                original = getattr(source, method)
+
+                def check_closed(*args, alpha=alpha, original=original, **kwargs):
+                    with self.assertRaises(ValueError):
+                        alpha.getpixel((0, 0))
+                    return original(*args, **kwargs)
+
+                with patch.object(source, 'getchannel', return_value=alpha) as channel, \
+                     patch.object(source, method, side_effect=check_closed):
+                    with fi.resize_for_display(source, 21, 17) as actual:
+                        self.assertEqual(actual.size, (21, 17))
+                    channel.assert_called_once_with('A')
+                self.assertEqual(source.getpixel((0, 0)), (1, 2, 3, opacity))
+
+    def test_rgba_resize_alpha_failure_closes_temporary(self):
+        from unittest.mock import patch
+        with Image.new('RGBA', (43, 31), (1, 2, 3, 255)) as source:
+            alpha = source.getchannel('A')
+            with patch.object(source, 'getchannel', return_value=alpha), \
+                 patch.object(alpha, 'getextrema', side_effect=OSError('failed')):
+                with self.assertRaisesRegex(OSError, 'failed'):
+                    fi.resize_for_display(source, 21, 17)
+            with self.assertRaises(ValueError):
+                alpha.getpixel((0, 0))
+            self.assertEqual(source.getpixel((0, 0)), (1, 2, 3, 255))
+
+    def test_rgba_resize_conversion_failure_closes_intermediates(self):
+        from unittest.mock import patch
+        with Image.new('RGBA', (43, 31), (1, 2, 3, 255)) as source:
+            rgb = source.convert('RGB')
+            resized = rgb.resize((21, 17), Image.Resampling.BILINEAR)
+            with patch.object(source, 'convert', return_value=rgb), \
+                 patch.object(rgb, 'resize', return_value=resized), \
+                 patch.object(resized, 'convert', side_effect=OSError('failed')):
+                with self.assertRaisesRegex(OSError, 'failed'):
+                    fi.resize_for_display(source, 21, 17)
+            for temporary in (rgb, resized):
+                with self.assertRaises(ValueError):
+                    temporary.getpixel((0, 0))
+            self.assertEqual(source.getpixel((0, 0)), (1, 2, 3, 255))
+
     def test_web_save_failure_preserves_unresized_source(self):
         from unittest.mock import patch
         for size, thumbnail in (((20, 20), True), ((800, 600), False)):
@@ -240,7 +417,7 @@ class ImageTests(unittest.TestCase):
                 with patch.object(source, 'save', side_effect=OSError('failed')) as save:
                     with self.assertRaises(OSError):
                         fi.save_web_picture(source, 'unused', thumbnail)
-                    save.assert_called_once_with('unused', 'PNG', quality=55, exif='')
+                    save.assert_called_once_with('unused', 'PNG', compress_level=1, exif='')
                 self.assertEqual(source.getpixel((0, 0)), (0, 0, 0, 0))
 
     def test_brightness_table_cache_is_bounded(self):
@@ -256,3 +433,81 @@ class ImageTests(unittest.TestCase):
                     pass
             self.assertEqual(fi._brightness_table.cache_info().currsize, 32)
             self.assertEqual(source.getpixel((0, 0)), (100, 80, 60))
+
+    def test_web_opaque_pixels_metadata_and_transparency_key(self):
+        from contextlib import closing
+        import random
+        rng = random.Random(173)
+        with tempfile.TemporaryDirectory() as d:
+            actual_path = Path(d) / 'actual.png'
+            expected_path = Path(d) / 'expected.png'
+            for size in ((1201, 801), (801, 1201), (601, 601),
+                         (1, 1300), (1300, 1), (40, 30)):
+                with closing(Image.frombytes('RGB', size, rng.randbytes(size[0] * size[1] * 3))) as rgb, \
+                     closing(rgb.convert('RGBA')) as source:
+                    source.info.update(dpi=(96, 96), icc_profile=b'test-profile',
+                                       exif=Image.Exif().tobytes())
+                    for key in (False, True):
+                        if key:
+                            source.info['transparency'] = source.getpixel((0, 0))[:3]
+                        original = source.tobytes(), dict(source.info)
+                        for thumbnail in (True, False):
+                            with self.subTest(size=size, key=key, thumbnail=thumbnail), \
+                                 closing(source.copy()) as expected:
+                                if thumbnail:
+                                    expected.thumbnail((600, 600))
+                                expected.save(expected_path, 'PNG', quality=55, exif='')
+                                self.assertEqual(fi.save_web_picture(source, actual_path, thumbnail), expected.size)
+                                with Image.open(expected_path) as native, Image.open(actual_path) as actual:
+                                    self.assertEqual((actual.format, actual.mode, actual.size, actual.info, actual.tobytes()),
+                                                     (native.format, native.mode, native.size, native.info, native.tobytes()))
+                                self.assertEqual((source.tobytes(), source.info), original)
+
+    def test_web_opaque_intermediates_closed_before_encoding(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        with closing(Image.new('RGBA', (800, 700), (1, 2, 3, 255))) as source:
+            alpha = source.getchannel('A')
+            rgb = source.convert('RGB')
+            resized = rgb.resize((600, 525), Image.Resampling.BICUBIC)
+            output = resized.convert('RGBA')
+            def check_closed(image):
+                try:
+                    image.getpixel((0, 0))
+                except ValueError as error:
+                    error.__traceback__ = None
+                else:
+                    self.fail('Temporary image is still open')
+            def save(*args, **kwargs):
+                for temporary in (alpha, rgb, resized):
+                    check_closed(temporary)
+                self.assertEqual(output.getpixel((0, 0)), (1, 2, 3, 255))
+                raise OSError('save failed')
+            with patch.object(source, 'getchannel', return_value=alpha), \
+                 patch.object(source, 'convert', return_value=rgb), \
+                 patch.object(rgb, 'resize', return_value=resized), \
+                 patch.object(resized, 'convert', return_value=output), \
+                 patch.object(output, 'save', side_effect=save) as saver:
+                with self.assertRaisesRegex(OSError, 'save failed'):
+                    fi.save_web_picture(source, 'unused', True)
+                saver.assert_called_once_with('unused', 'PNG', compress_level=1, exif='')
+            check_closed(output)
+            self.assertEqual(source.getpixel((0, 0)), (1, 2, 3, 255))
+
+    def test_web_opaque_conversion_failure_closes_intermediates(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        with closing(Image.new('RGBA', (800, 700), (1, 2, 3, 255))) as source:
+            alpha = source.getchannel('A')
+            rgb = source.convert('RGB')
+            resized = rgb.resize((600, 525), Image.Resampling.BICUBIC)
+            with patch.object(source, 'getchannel', return_value=alpha), \
+                 patch.object(source, 'convert', return_value=rgb), \
+                 patch.object(rgb, 'resize', return_value=resized), \
+                 patch.object(resized, 'convert', side_effect=OSError('conversion failed')):
+                with self.assertRaisesRegex(OSError, 'conversion failed'):
+                    fi.save_web_picture(source, 'unused', True)
+            for temporary in (alpha, rgb, resized):
+                with self.assertRaises(ValueError):
+                    temporary.getpixel((0, 0))
+            self.assertEqual(source.getpixel((0, 0)), (1, 2, 3, 255))

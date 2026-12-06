@@ -1,5 +1,6 @@
 """Regression tests for database failures and scanner metadata variants."""
 import datetime
+import os
 import sqlite3
 import unittest
 from pathlib import Path
@@ -59,6 +60,63 @@ class DatabaseRemainingTests(unittest.TestCase):
                 db.update_rotation(path, 1, 90)
         self.assertGreaterEqual(db.log_exception.call_count, 3)
 
+    def test_shared_read_update_lock_and_error_policy(self):
+        db = self.db
+        for operation in (lambda: db.fetchone('db', 'query'),
+                          lambda: db.fetchall('db', 'query'),
+                          lambda: db.update_rotation('db', 1, 90)):
+            for failing_stage in ('enter', 'operation', 'exit'):
+                with self.subTest(operation=operation, failing_stage=failing_stage):
+                    self._assert_shared_error_policy(operation, failing_stage)
+
+    def _assert_shared_error_policy(self, operation, failing_stage):
+        db = self.db
+        events = []
+        failure = OSError(failing_stage)
+
+        class Lock:
+            def __enter__(self):
+                events.append('lock')
+
+            def __exit__(self, *args):
+                events.append('unlock')
+
+        class Connection:
+            def __enter__(self):
+                events.append('enter')
+                if failing_stage == 'enter':
+                    raise failure
+                return self
+
+            def __exit__(self, *args):
+                events.append('exit')
+                if failing_stage == 'exit':
+                    raise failure
+
+            def execute(self, *args):
+                events.append('execute')
+                if failing_stage == 'operation':
+                    raise failure
+
+            def fetchone(self, *args):
+                events.append('fetch')
+                if failing_stage == 'operation':
+                    raise failure
+
+            fetchall = fetchone
+
+        with patch.object(db, '_database_lock', Lock()), \
+             patch.object(db, 'Connection', return_value=Connection()), \
+             patch.object(db, 'log_exception', side_effect=lambda exc: events.append(('log', exc))):
+            with self.assertRaises(OSError) as caught:
+                operation()
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(events[:2], ['lock', 'enter'])
+        self.assertEqual(events[-2:], [('log', failure), 'unlock'])
+        self.assertEqual(events.count('exit'), int(failing_stage != 'enter'))
+        if failing_stage != 'enter':
+            self.assertEqual(events[-3], 'exit')
+
     def test_import_on_connect(self):
         db = self.db
         db.HOSTNAME = 'local'
@@ -82,6 +140,80 @@ class DatabaseRemainingTests(unittest.TestCase):
         with db.Connection(str(self.root / 'pictures.db')) as conn:
             self.assertEqual(tuple(conn.fetchone('select path,rotation from pictures')), ('b.jpg',180))
         self.assertFalse(source.exists())
+
+    def test_import_precedence_and_connection_cleanup(self):
+        db = self.db
+        db.HOSTNAME = 'local'
+        db.IMPORT_DIR = str(self.root)
+        failure = OSError('import failure')
+        with patch.object(db.sqlite3, 'connect') as connect, \
+             patch.object(db.Connection, '_schema_ready', return_value=True), \
+             patch.object(db.Connection, 'backup') as backup, \
+             patch.object(db, 'merge_db', side_effect=failure) as merge:
+            with self.assertRaises(OSError) as caught:
+                db.Connection('pictures.base.db', copy=True, import_db=True)
+            self.assertIs(caught.exception, failure)
+            self.assertEqual(merge.call_args.args[1], str(self.root / 'localpictures.import.db'))
+            connect.return_value.close.assert_called_once_with()
+            backup.assert_not_called()
+            db.log_exception.assert_called_once_with(failure)
+            with db.Connection('pictures.base.db', import_db=False):
+                backup.assert_called_once_with()
+            merge.assert_called_once()
+
+    def test_metadata_timestamp_precedence_and_fallback_boundaries(self):
+        db = self.db
+        path = self.root / '2025-01-02_03-04-05.jpg'
+        path.touch()
+        os.utime(path, (1700000000, 1700000000))
+        fallback = datetime.datetime.fromtimestamp(1700000000)
+        namespace = 'http://www.video/'
+        field = 'video:DateTimeOriginal'
+        exif = {'http://ns.adobe.com/exif/1.0/': [('exif:DateTimeOriginal', '2023-02-03T04:05:06')]}
+        for values, expected, log_count in (
+                ([], datetime.datetime(2023, 2, 3, 4, 5, 6), 0),
+                (['2024:02:03T04:05'], datetime.datetime(2024, 2, 3, 4, 5), 0),
+                (['2024-02-03T04:05:06.125'], datetime.datetime(2024, 2, 3, 4, 5, 6), 0),
+                (['2024-02-03T04:05:06-07:00'], datetime.datetime(2024, 2, 3, 4, 5, 6), 0),
+                (['2024-02-03T04:05:06', '2024-02-04T04:05:06'], fallback, 0),
+                (['2024-99-99T04:05:06'], fallback, 1),
+                (['nonsense'], None, 1)):
+            with self.subTest(values=values):
+                db.log_exception.reset_mock()
+                metadata = {**exif, namespace: [(field, value) for value in values]}
+                result = db.get_time_info(metadata, str(path))
+                self.assertEqual(result, (None, None, None, None) if expected is None else
+                                 (expected.year, expected.month, expected.day, expected))
+                self.assertEqual(db.log_exception.call_count, log_count)
+                if values == ['2024-99-99T04:05:06']:
+                    self.assertIn("time_str='2024-99-99T04:05:06'", db.log_exception.call_args.args[1])
+                if values == ['nonsense']:
+                    self.assertEqual(len(db.log_exception.call_args.args), 1)
+        filename_time = datetime.datetime(2025, 1, 2, 3, 4, 5)
+        self.assertEqual(db.get_time_info({}, str(path)), (2025, 1, 2, filename_time))
+        invalid = self.root / '2025-99-99_03-04-05.jpg'
+        invalid.touch()
+        self.assertEqual(db.get_time_info({}, str(invalid)), (None, None, None, None))
+
+    def test_metadata_reporting_follows_current_database_owner(self):
+        db = self.db
+        path = self.root / '2025-01-02_03-04-05.jpg'
+        path.touch()
+        os.utime(path, (1700000000, 1700000000))
+        fallback = datetime.datetime.fromtimestamp(1700000000)
+        metadata = {'http://www.video/': [('video:DateTimeOriginal', '2024-99-99T04:05:06')]}
+        original = db.log_exception
+        with patch.object(db, 'log_exception') as report:
+            self.assertEqual(db.get_time_info(metadata, str(path)),
+                             (fallback.year, fallback.month, fallback.day, fallback))
+            report.assert_called_once()
+            self.assertIsInstance(report.call_args.args[0], ValueError)
+            self.assertEqual(report.call_args.args[1],
+                             f"time_str='2024-99-99T04:05:06':filename='{path}'")
+        original.assert_not_called()
+        self.assertEqual(db.get_time_info(metadata, str(path)),
+                         (fallback.year, fallback.month, fallback.day, fallback))
+        original.assert_called_once()
 
     def test_scanner_metadata_and_cleanup(self):
         db = self.db

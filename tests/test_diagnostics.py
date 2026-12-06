@@ -92,6 +92,26 @@ class ExceptionReporterTests(unittest.TestCase):
         self.push.assert_called_once()
 
 
+    @patch('pictureframe.diagnostics.time.monotonic')
+    def test_failed_notification_does_not_consume_window(self, clock):
+        reporter = ExceptionReporter(deduplicate=True, repeat_interval=300)
+        error = ValueError('retry')
+        clock.return_value = 10
+        self.push.side_effect = [OSError('offline'), None]
+        self.report(reporter, error)
+        self.assertFalse(reporter.notifications)
+        self.assertIsNone(reporter.last_exception)
+        clock.return_value = 20
+        self.report(reporter, error)
+        self.assertEqual(list(reporter.notifications.values()), [20])
+        self.assertIs(reporter.last_exception, error)
+        clock.return_value = 319
+        self.report(reporter, ValueError('retry'))
+        self.assertEqual(self.push.call_count, 2)
+        clock.return_value = 320
+        self.report(reporter, ValueError('retry'))
+        self.assertEqual(self.push.call_count, 3)
+
 class ConfigLoggingTests(unittest.TestCase):
     def test_normal_values(self):
         from pictureframe.diagnostics import log_config_value

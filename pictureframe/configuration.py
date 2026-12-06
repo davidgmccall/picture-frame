@@ -1,8 +1,10 @@
 """Shared configuration loading and required-option validation."""
 from pathlib import Path
 import math
+import os
 import json
 from configparser import Error as ParserError
+from pictureframe import log_paths
 
 
 class ConfigurationError(Exception):
@@ -120,6 +122,13 @@ def load_config(script_path, hostname, required, parser_factory=None):
         raise ConfigurationError(f"Configuration {path}: missing section [{hostname}]") from None
     except (OSError, UnicodeError, *_VALUE_ERRORS):
         raise ConfigurationError(f"Unable to read configuration: {path}") from None
+    problems = _required_option_problems(section, required)
+    if problems:
+        raise ConfigurationError(f"Configuration {path} [{hostname}]: " + '; '.join(problems))
+    return parser
+
+
+def _required_option_problems(section, required):
     missing = []
     invalid = []
     available = {option.lower() for option in section}
@@ -138,23 +147,42 @@ def load_config(script_path, hostname, required, parser_factory=None):
         problems.append('missing options: ' + ', '.join(missing))
     if invalid:
         problems.append('invalid options: ' + ', '.join(invalid))
-    if problems:
-        raise ConfigurationError(f"Configuration {path} [{hostname}]: " + '; '.join(problems))
-    return parser
+    return problems
 
 
 def messaging_recipients(section):
     """Return ordered recipient mapping and initial recipient label."""
     try:
         recipients = json.loads(section.get('TEXT_RECIPIENTS') or '{}')
-        if not isinstance(recipients, dict) or any(
-                not isinstance(name, str) or not name.strip() or
-                not isinstance(number, str) or not number.strip()
-                for name, number in recipients.items()):
-            raise ValueError
+        _validate_recipients(recipients)
         default = section.get('TEXT_DEFAULT_RECIPIENT') or next(iter(recipients), '')
         if default and default not in recipients:
             raise ValueError
     except (ValueError, TypeError, ParserError, AttributeError):
         raise ConfigurationError('Invalid TEXT_RECIPIENTS or TEXT_DEFAULT_RECIPIENT') from None
     return recipients, default
+
+
+def _validate_recipients(recipients):
+    if not isinstance(recipients, dict) or any(
+            not isinstance(name, str) or not name.strip() or
+            not isinstance(number, str) or not number.strip()
+            for name, number in recipients.items()):
+        raise ValueError
+
+
+def load_frame_settings(script_path, hostname):
+    """Load one frame configuration and retain its live hostname section."""
+    parser = load_config(script_path, hostname, FRAME_REQUIRED)
+    section = parser[hostname]
+    recipients, default_recipient = messaging_recipients(section)
+    return section, recipients, default_recipient
+
+
+def resolve_frame_paths(log_file, temperature_file):
+    """Resolve startup paths without changing the original INI section."""
+    if log_file and not os.path.exists(os.path.dirname(log_file)):
+        log_file = log_paths.fallback_log_path("picture-frame.log")
+    if temperature_file and not os.path.exists(temperature_file):
+        temperature_file = None
+    return log_file, temperature_file

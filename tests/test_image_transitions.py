@@ -101,6 +101,55 @@ class AnimationTests(unittest.TestCase):
         self.assertEqual(d.transitionId, 12)
         self.log.assert_not_called()
 
+    def test_slide_completion_boundaries(self):
+        # Exercise both axes, both directions, stationary axes and canvas exits.
+        cases = (
+            ((5, 0), (49, 40), False), ((5, 0), (50, 40), True),
+            ((-5, 0), (51, 40), False), ((-5, 0), (50, 40), True),
+            ((0, 4), (50, 39), False), ((0, 4), (50, 40), True),
+            ((0, -4), (50, 41), False), ((0, -4), (50, 40), True),
+            ((5, 4), (49, 40), True), ((-5, -4), (50, 41), True),
+            ((0, 0), (0, 0), False), ((0, 0), (100, 80), False),
+            ((0, 0), (-1, 40), True), ((0, 0), (50, -1), True),
+            ((0, 0), (50, 81), True), ((0, 0), (101, 40), True),
+        )
+        d = self.display
+        for increments, coords, finished in cases:
+            with self.subTest(increments=increments, coords=coords):
+                d.canvas.reset_mock()
+                d.transitionId, d.idToDelete, d.transitionSC = 12, 99, 0
+                d.transitionSX, d.transitionSY = increments
+                d.canvas.coords.return_value = coords
+                self.run_transition()
+                self.assertEqual(d.transitionId, 0 if finished else 12)
+                self.assertEqual(d.idToDelete, 12 if finished else 99)
+                d.canvas.move.assert_called_once_with(12, *increments)
+                d.canvas.update_idletasks.assert_called_once_with()
+        self.log.assert_not_called()
+
+    def test_growth_uses_previous_size_for_completion(self):
+        d = self.display
+        d.transitionId, d.idToDelete, d.transitionSC = 12, 99, 1
+        d.transitionSX, d.transitionSY = 6, 4
+        d.transitionImage.width.return_value = 94
+        d.transitionImage.height.return_value = 76
+        previous = d.transitionImage
+        with patch.object(animation.ImageTk, 'PhotoImage') as photo:
+            self.run_transition()
+            self.assertEqual(photo.call_args.args[0].size, (100, 80))
+            self.assertIs(d.transitionImage, photo.return_value)
+            self.assertEqual(d.transitionId, 12)
+            self.assertEqual(d.idToDelete, 99)
+            previous.width.assert_called_once_with()
+            previous.height.assert_called_once_with()
+            d.transitionImage.width.return_value = 100
+            d.transitionImage.height.return_value = 80
+            self.run_transition()
+            self.assertEqual(photo.call_args.args[0].size, (106, 84))
+            self.assertEqual(d.transitionId, 0)
+            self.assertEqual(d.idToDelete, 12)
+        self.log.assert_not_called()
+
     def test_resize_cleanup_on_photo_failure(self):
         source = self.display.currentResizedImage.return_value
         with patch.object(animation.ImageTk, 'PhotoImage', side_effect=ValueError('Tk')) as photo:
@@ -171,3 +220,152 @@ class AnimationTests(unittest.TestCase):
                         else:
                             self.assertIs(temporary, source)
                     self.assertEqual(source.tobytes(), original)
+
+    def test_prepared_opaque_source_reused_and_closed_on_completion(self):
+        d = self.display
+        source = Image.new('RGBA', (60, 40), (70, 90, 10, 255))
+        self.addCleanup(source.close)
+        d.currentResizedImage.return_value = source
+        with patch.object(animation.secrets, 'randbelow', return_value=8), \
+             patch.object(animation.ImageTk, 'PhotoImage'), \
+             patch.object(source, 'getchannel', wraps=source.getchannel) as channel:
+            self.run_transition()
+            prepared = d._transition_prepared[2]
+            self.assertEqual(prepared.mode, 'RGB')
+            d.transitionId = 12
+            d.transitionImage.width.return_value = 20
+            d.transitionImage.height.return_value = 20
+            self.run_transition()
+            self.assertIs(d._transition_prepared[2], prepared)
+            channel.assert_called_once_with('A')
+            d.transitionImage.width.return_value = 100
+            self.run_transition()
+            self.assertEqual(d.transitionId, 0)
+            self.assertNotIn('_transition_prepared', vars(d))
+            with self.assertRaises(ValueError):
+                prepared.getpixel((0, 0))
+        self.log.assert_not_called()
+        self.assertEqual(source.getpixel((0, 0)), (70, 90, 10, 255))
+
+    def test_prepared_rechecks_source_identity_and_canvas_size(self):
+        d = self.display
+        with Image.new('RGBA', (60, 40), (10, 20, 30, 255)) as source, \
+             Image.new('RGBA', (60, 40), (10, 20, 30, 254)) as mixed:
+            first = animation._prepared_source(d, source, (100, 80))
+            second = animation._prepared_source(d, source, (101, 80))
+            self.assertIsNot(first, second)
+            with self.assertRaises(ValueError):
+                first.getpixel((0, 0))
+            with patch.object(mixed, 'getchannel', wraps=mixed.getchannel) as channel:
+                self.assertIsNone(animation._prepared_source(d, mixed, (101, 80)))
+                self.assertIsNone(animation._prepared_source(d, mixed, (101, 80)))
+                channel.assert_called_once_with('A')
+            with self.assertRaises(ValueError):
+                second.getpixel((0, 0))
+            animation.clear_prepared(d)
+            animation.clear_prepared(d)
+            self.assertEqual(source.getpixel((0, 0)), (10, 20, 30, 255))
+            self.assertEqual(mixed.getpixel((0, 0)), (10, 20, 30, 254))
+
+    def test_prepared_photo_pixels_and_temporary_ownership(self):
+        with Image.new('RGBA', (60, 40), (10, 20, 30, 255)) as source:
+            source.putpixel((10, 10), (200, 120, 60, 255))
+            prepared = animation._prepared_source(self.display, source, (100, 80))
+            try:
+                for size in ((6, 4), (30, 20), (90, 60), source.size):
+                    with self.subTest(size=size), source.resize(size, Image.Resampling.BILINEAR) as expected:
+                        with patch.object(animation.ImageTk, 'PhotoImage', side_effect=lambda im: im.tobytes()) as photo:
+                            self.assertEqual(animation._photo(source, size, prepared), expected.tobytes())
+                            temporary = photo.call_args.args[0]
+                        if size != source.size:
+                            with self.assertRaises(ValueError):
+                                temporary.getpixel((0, 0))
+                        else:
+                            self.assertIs(temporary, source)
+                with patch.object(animation.ImageTk, 'PhotoImage', side_effect=ValueError('Tk')) as photo:
+                    with self.assertRaisesRegex(ValueError, 'Tk'):
+                        animation._photo(source, (30, 20), prepared)
+                    with self.assertRaises(ValueError):
+                        photo.call_args.args[0].getpixel((0, 0))
+                self.assertEqual(prepared.getpixel((0, 0)), (10, 20, 30))
+            finally:
+                animation.clear_prepared(self.display)
+
+    def test_prepared_cleanup_on_missing_source_and_transition_error(self):
+        d = self.display
+        with Image.new('RGBA', (60, 40), (10, 20, 30, 255)) as source:
+            d.currentResizedImage.return_value = source
+            first = animation._prepared_source(d, source, (100, 80))
+            d.haveCurrentImage.return_value = False
+            self.run_transition()
+            self.assertNotIn('_transition_prepared', vars(d))
+            with self.assertRaises(ValueError):
+                first.getpixel((0, 0))
+            d.haveCurrentImage.return_value = True
+            d.transitionId = 12
+            d.transitionSC = 1
+            d.transitionSX = d.transitionSY = 10
+            d.transitionImage.width.return_value = 20
+            d.transitionImage.height.return_value = 20
+            second = animation._prepared_source(d, source, (100, 80))
+            error = RuntimeError('Tk unavailable')
+            with patch.object(animation.ImageTk, 'PhotoImage', side_effect=error):
+                self.run_transition()
+            self.assertNotIn('_transition_prepared', vars(d))
+            with self.assertRaises(ValueError):
+                second.getpixel((0, 0))
+            self.assertEqual(d.idToDelete, 12)
+            self.assertEqual(d.transitionId, 0)
+            self.log.assert_called_once_with(error)
+            self.assertEqual(source.getpixel((0, 0)), (10, 20, 30, 255))
+
+    def test_slide_does_not_prepare_opaque_source(self):
+        with Image.new('RGBA', (60, 40), (1, 2, 3, 255)) as source:
+            self.display.currentResizedImage.return_value = source
+            with patch.object(source, 'getchannel', wraps=source.getchannel) as channel, \
+                 patch.object(animation.secrets, 'randbelow', return_value=0), \
+                 patch.object(animation.ImageTk, 'PhotoImage'):
+                self.run_transition()
+            channel.assert_not_called()
+            self.assertNotIn('_transition_prepared', vars(self.display))
+            self.log.assert_not_called()
+
+    def test_display_lifecycle_invalidates_prepared_source(self):
+        from test_support import make_display
+        m, d = make_display()
+        d.canvas = Mock()
+        d.canvas.winfo_width.return_value = 100
+        d.canvas.winfo_height.return_value = 80
+        d.collage = m.NO_COLLAGE.copy()
+
+        d.getBrightness = Mock()
+        d.getCurrentImageText = Mock(return_value='photo')
+        d.imageNameFrame = Mock()
+        d.animationMenu = None
+        d.animate = True
+        with Image.new('RGBA', (60, 40), (1, 2, 3, 255)) as source, \
+             Image.new('RGBA', (60, 40), (4, 5, 6, 255)) as replacement:
+            for label, action in (
+                ('resize', lambda: d.resizeCurrentImage(30, 20)),
+                ('add', lambda: d.addCurrentImage(replacement)),
+                ('replace', lambda: d.replaceCurrentImage(replacement)),
+                ('collage cancel', d.cancelCollage),
+                ('disable', lambda: d.setAnimation(False)),
+            ):
+                with self.subTest(action=label):
+                    d.currentImages = [{'original': source, 'resized': source}]
+                    prepared = animation._prepared_source(d, source, (100, 80))
+                    action()
+                    self.assertNotIn('_transition_prepared', vars(d))
+                    with self.assertRaises(ValueError):
+                        prepared.getpixel((0, 0))
+                    self.assertEqual(source.getpixel((0, 0)), (1, 2, 3, 255))
+            # A paint that fails before drawing must still drop the prepared copy.
+            d.animate = False
+            prepared = animation._prepared_source(d, source, (100, 80))
+            d.canvas.winfo_width.side_effect = RuntimeError('canvas unavailable')
+            with self.assertRaisesRegex(RuntimeError, 'canvas unavailable'):
+                d.paint()
+            self.assertNotIn('_transition_prepared', vars(d))
+            with self.assertRaises(ValueError):
+                prepared.getpixel((0, 0))

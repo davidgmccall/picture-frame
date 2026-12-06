@@ -10,6 +10,7 @@ class ShutdownBoundaryTests(unittest.TestCase):
     def setUp(self):
         self.m = load_display()
         self.d = self.m.Display.__new__(self.m.Display)
+        self.d.webServerProcess = None
         self.d.threadQuit = False
 
     def stop(self, *args, **kwargs):
@@ -21,7 +22,7 @@ class ShutdownBoundaryTests(unittest.TestCase):
         self.d.webServerProcessRestartCount = 4
         self.d.reboot = Mock()
         with patch.object(self.m.web_server, 'server_healthy', side_effect=self.stop), \
-             patch.object(self.m, 'writeToWebServer') as write, \
+             patch.object(self.m.Display, 'writeToWebServer') as write, \
              patch.object(self.m.push_notifications, 'push_message') as notify:
             self.d.checkWebServerFunc()
         write.assert_not_called()

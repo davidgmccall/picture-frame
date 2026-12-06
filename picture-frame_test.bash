@@ -2,6 +2,8 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 PYTHON=${PYTHON:-python3}
+PYTHONPYCACHEPREFIX="$HOME/.cache/picture-frame/pycache/$(hostname)"
+export PYTHONPYCACHEPREFIX
 
 run_python() {
     local command columns
@@ -19,9 +21,16 @@ run_python() {
 
 run_python -m coverage erase
 run_python -m coverage run -m unittest discover -s tests -v
-run_python -m coverage report -m
+run_python -m coverage report -m --fail-under=100
 run_python -m coverage html
 
+printf '\nStandalone deployment helper coverage\n'
+PYTHON="$PYTHON" bash tests/coverage_deployment.bash
+
+
+# Verify deployment safety and Python startup integration before live startup.
+printf '\nWebserver deployment tests\n'
+bash tests/test_deploy_webserver.bash
 
 # Run server-side JavaScript tests before launching the application.
 printf '\nJavaScript tests and coverage\n'

@@ -9,6 +9,11 @@ import types
 from pathlib import Path
 from unittest.mock import Mock, patch
 from pictureframe import configuration
+from PIL import Image
+
+# Load Pillow and its format registry before patch.dict restores sys.modules.
+# Otherwise later fixtures can use a different Image module than its plugins.
+Image.init()
 
 
 def load_database(mock_exceptions=True):
@@ -59,5 +64,6 @@ def make_display():
     """Return a fresh headless display with its real state lock."""
     module = load_display()
     display = module.Display.__new__(module.Display)
+    display.webServerProcess = None
     display.varLock = threading.RLock()
     return module, display

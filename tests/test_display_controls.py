@@ -1,15 +1,15 @@
 """Exercise animation controls and dialog acceptance without Tk windows."""
 import unittest
 import threading
-from unittest.mock import Mock, patch
+from unittest.mock import call, Mock, patch
 from test_support import make_display
 
 
 class DisplayControlsTests(unittest.TestCase):
     def setUp(self):
         self.m, self.d = make_display()
-        m, d = self.m, self.d
-        m.frameSendToWebServer = None
+        d = self.d
+
         d.cancelCollage = Mock()
         d.root = Mock()
         d.animationMenu = Mock()
@@ -84,9 +84,42 @@ class DisplayControlsTests(unittest.TestCase):
                 self.assertIsNone(d.textFrame)
                 self.assertIsNone(d.textLabel)
 
+    def test_animation_without_menu_preserves_transition_and_duration(self):
+        m, d = self.m, self.d
+        d.animate, d.animationMenu = True, None
+        d.animationDuration, d.transitionId, d.idToDelete = 123, 42, 7
+        d.imageNameFrame = d.imageNameLabel = None
+        d.textFrame = d.textLabel = None
+        d.getBrightness = Mock()
+        d.getCurrentImageText = Mock(return_value='photo')
+        d._createStatusPanel = Mock(return_value=(Mock(), Mock()))
+        d.paint, d.setMenu = Mock(), Mock()
+        d.isCurrentImageShown = Mock(return_value=True)
+        d.getNextImage = Mock()
+        with patch.object(m.image_transitions, 'clear_prepared') as clear, \
+                patch.object(m.Display, 'writeToWebServer') as web, \
+                patch.object(m.time, 'time', return_value=123):
+            d.setAnimation(False)
+            clear.assert_called_once_with(d)
+            self.assertEqual(web.call_args_list, [call('i:start=123\n'), call('b:running=False\n')])
+            d._createStatusPanel.assert_called_once_with('photo', m.BOTTOM)
+            panel = d.imageNameFrame
+            d.setAnimation(True)
+            panel.destroy.assert_called_once_with()
+            self.assertIsNone(d.imageNameFrame)
+            self.assertIsNone(d.imageNameLabel)
+            self.assertEqual(web.call_args_list, [call('i:start=123\n'), call('b:running=False\n'),
+                                                 call('i:start=123\n'), call('b:running=True\n')])
+        self.assertEqual((d.animationDuration, d.transitionId, d.idToDelete), (123, 42, 7))
+        self.assertEqual(d.getBrightness.call_count, 2)
+        d.paint.assert_not_called()
+        d.setMenu.assert_not_called()
+        d.getNextImage.assert_not_called()
+
     def test_runtime_settings_do_not_mutate_configuration(self):
         m, d = self.m, self.d
         other = m.Display.__new__(m.Display)
+        other.webServerProcess = None
         other.varLock = threading.RLock()
         m.SHOW_TIME = True
         m.ANIMATION_DURATION = 250
@@ -94,7 +127,7 @@ class DisplayControlsTests(unittest.TestCase):
         other.configuredAnimationDuration = m.ANIMATION_DURATION
         d.screen = Mock()
         d.editFrame = d.dateTimeFrame = Mock()
-        d.editFrameWidth = d.dateTimeFrameWidth = 100
+        d.dateTimeFrameWidth = 100
         d.setAnimation = Mock()
         d.toggleTimeDisplay()
         self.assertNotEqual(d.showTime, other.showTime)
@@ -105,6 +138,59 @@ class DisplayControlsTests(unittest.TestCase):
         self.assertEqual(d.configuredAnimationDuration, original + 100)
         self.assertEqual(other.configuredAnimationDuration, original)
         self.assertEqual(m.ANIMATION_DURATION, original)
+
+    def test_information_pane_keeps_configured_minimum_and_grows(self):
+        d = self.d
+        d.screen = Mock()
+        d.dateTimeFrame = Mock()
+        d.dateTimeFrameWidth = 420
+        d.showTime = False
+        d.animate = False
+        d.dateTimeFrame.winfo_reqwidth.return_value = 300
+        d.toggleTimeDisplay()
+        self.assertTrue(d.showTime)
+        d.dateTimeFrame.update_idletasks.assert_called_once_with()
+        d.screen.paneconfig.assert_called_once_with(d.dateTimeFrame, hide=False)
+        d.screen.reset_mock()
+        d.dateTimeFrame.winfo_reqwidth.return_value = 530
+        d._growInfoPane()
+        self.assertEqual(d.dateTimeFrameWidth, 530)
+        d.screen.paneconfig.assert_called_once_with(d.dateTimeFrame, width=530, minsize=530)
+        d.screen.reset_mock()
+        d.dateTimeFrame.winfo_reqwidth.return_value = 320
+        d._growInfoPane()
+        d.screen.paneconfig.assert_not_called()
+        d.toggleTimeDisplay()
+        d.screen.paneconfig.assert_called_once_with(d.dateTimeFrame, hide=True)
+        self.assertFalse(d.showTime)
+        d.screen.reset_mock()
+        d.dateTimeFrame.winfo_reqwidth.return_value = 600
+        d.toggleTimeDisplay()
+        self.assertEqual(d.dateTimeFrameWidth, 600)
+        self.assertEqual(d.screen.paneconfig.call_args_list, [
+            call(d.dateTimeFrame, width=600, minsize=600),
+            call(d.dateTimeFrame, hide=False)])
+        self.assertFalse(d.animate)
+
+    def test_collage_menu_updates_instance_only(self):
+        m, d = self.m, self.d
+        m.ALLOW_COLLAGE = True
+        second = m.Display.__new__(m.Display)
+        second.webServerProcess = None
+        d.allowCollage = second.allowCollage = m.ALLOW_COLLAGE
+        d.animate = False
+        d.setAnimation = Mock()
+        d.toggleCollage()
+        self.assertFalse(d.allowCollage)
+        d.animationMenu.entryconfigure.assert_called_with(8, label='Allow Collage: No')
+        d.toggleCollage()
+        self.assertTrue(d.allowCollage)
+        d.animationMenu.entryconfigure.assert_called_with(8, label='Allow Collage: Yes')
+        self.assertTrue(second.allowCollage)
+        self.assertTrue(m.ALLOW_COLLAGE)
+        self.assertFalse(d.animate)
+        d.setAnimation.assert_not_called()
+        d.cancelCollage.assert_not_called()
 
     def test_status_panel_layout(self):
         m, d = self.m, self.d

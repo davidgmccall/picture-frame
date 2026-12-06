@@ -1,5 +1,6 @@
 """Picture transition geometry and canvas rendering."""
 import secrets
+from contextlib import closing
 from tkinter import CENTER, NW, N, NE, E, SE, S, SW, W
 from PIL import Image, ImageTk
 from .image_processing import close_temporary
@@ -22,10 +23,38 @@ def transition_geometry(kind, width, height, image_width, image_height, steps):
     return anchor, x, y, image_width/steps, image_height/steps, 1
 
 
-def _photo(image, size=None):
+def clear_prepared(display):
+    """Release the transition-owned RGB copy, never the borrowed source."""
+    cached = vars(display).pop('_transition_prepared', None)
+    if cached is not None and cached[2] is not None:
+        cached[2].close()
+
+
+def _prepared_source(display, image, canvas_size):
+    # Display images are replaced, not mutated in place. Remember the negative
+    # opacity result too, so transparent images are scanned only once.
+    cached = vars(display).get('_transition_prepared')
+    if cached is not None and cached[0] is image and cached[1] == canvas_size:
+        return cached[2]
+    clear_prepared(display)
+    rgb = None
+    if image.mode == 'RGBA':
+        with closing(image.getchannel('A')) as alpha:
+            opaque = alpha.getextrema() == (255, 255)
+        if opaque:
+            rgb = image.convert('RGB')
+    display._transition_prepared = (image, canvas_size, rgb)
+    return rgb
+
+
+def _photo(image, size=None, prepared=None):
     """Convert to Tk pixels, releasing only a locally owned resize."""
     if size is None or size == image.size:
         return ImageTk.PhotoImage(image)
+    if prepared is not None:
+        with closing(prepared.resize(size, Image.Resampling.BILINEAR)) as resized:
+            with closing(resized.convert('RGBA')) as rgba:
+                return ImageTk.PhotoImage(rgba)
     resized = image.resize(size, Image.Resampling.BILINEAR)
     try:
         return ImageTk.PhotoImage(resized)
@@ -33,55 +62,78 @@ def _photo(image, size=None):
         close_temporary(resized, image)
 
 
+def _start_transition(display, canvas, image, canvas_size, image_size, steps,
+                      view_duration):
+    clear_prepared(display)
+    width, height = canvas_size
+    w, h = image_size
+    kind = secrets.randbelow(17)
+    (anchor, x, y, display.transitionSX, display.transitionSY,
+     display.transitionSC) = transition_geometry(kind, width, height, w, h, steps)
+    display.animationDuration = max(1, int(view_duration * 50 / steps))
+    size = None
+    if display.transitionSC:
+        dimensions = int(display.transitionSX), int(display.transitionSY)
+        if min(dimensions) > 0:
+            size = dimensions
+    prepared = _prepared_source(display, image, canvas_size) if display.transitionSC else None
+    display.transitionImage = _photo(image, size, prepared)
+    display.transitionId = canvas.create_image(x, y, image=display.transitionImage,
+                                              anchor=anchor)
+
+
+def _grow_transition(display, canvas, image, canvas_size):
+    width, height = canvas_size
+    # Completion uses the previous photo dimensions, not the new resize.
+    w = display.transitionImage.width()
+    h = display.transitionImage.height()
+    dimensions = int(w + display.transitionSX), int(h + display.transitionSY)
+    size = dimensions if min(dimensions) > 10 else None
+    prepared = _prepared_source(display, image, canvas_size)
+    photo = _photo(image, size, prepared)
+    canvas.itemconfig(display.transitionId, image=photo)
+    display.transitionImage = photo
+    if w >= width or h >= height:
+        display.idToDelete = display.transitionId
+        display.transitionId = 0
+        clear_prepared(display)
+
+
+def _reached_center(position, increment, midpoint):
+    return ((increment > 0 and position >= midpoint) or
+            (increment < 0 and position <= midpoint))
+
+
+def _slide_transition(display, canvas, canvas_size):
+    width, height = canvas_size
+    canvas.move(display.transitionId, display.transitionSX, display.transitionSY)
+    x, y = canvas.coords(display.transitionId)
+    if (_reached_center(x, display.transitionSX, width / 2) or
+            _reached_center(y, display.transitionSY, height / 2) or
+            x < 0 or y < 0 or y > height or x > width):
+        display.idToDelete = display.transitionId
+        display.transitionId = 0
+
+
 def transition(self, *, steps, view_duration, log_exception):
     try:
-        sc = self.canvas
-        width  = sc.winfo_width()
-        height = sc.winfo_height()
+        canvas = self.canvas
+        canvas_size = canvas.winfo_width(), canvas.winfo_height()
         if not self.haveCurrentImage():
+            clear_prepared(self)
             return
-        image=self.currentResizedImage()
-        (w,h) = image.size
+        image = self.currentResizedImage()
+        w, h = image.size
         if self.transitionId == 0:
-            transType=secrets.randbelow(17)
-            anchor, x, y, self.transitionSX, self.transitionSY, self.transitionSC = transition_geometry(transType, width, height, w, h, steps)
-
-            self.animationDuration = max(1,int(view_duration*50/steps))
-            size = None
-            if self.transitionSC:
-                dimensions = int(self.transitionSX), int(self.transitionSY)
-                if min(dimensions) > 0:
-                    size = dimensions
-            self.transitionImage = _photo(image, size)
-            self.transitionId=sc.create_image(x,y,
-                                              image=self.transitionImage,
-                                              anchor=anchor)
+            _start_transition(self, canvas, image, canvas_size, (w, h), steps,
+                              view_duration)
         elif self.transitionSC:
-            w = self.transitionImage.width()
-            h = self.transitionImage.height()
-            dimensions = int(w+self.transitionSX), int(h+self.transitionSY)
-            size = dimensions if min(dimensions) > 10 else None
-            photo = _photo(image, size)
-            sc.itemconfig(self.transitionId,image=photo)
-            self.transitionImage = photo
-            if w >= width or h >= height:
-                self.idToDelete = self.transitionId
-                self.transitionId = 0
+            _grow_transition(self, canvas, image, canvas_size)
         else:
-            # move transition image
-            sc.move(self.transitionId,
-                    self.transitionSX,
-                    self.transitionSY)
-            (x,y) = sc.coords(self.transitionId)
-            if ((self.transitionSX >0 and x>=width/2) or
-                    (self.transitionSX <0 and x<=width/2) or
-                    (self.transitionSY >0 and y>=height/2) or
-                    (self.transitionSY <0 and y<=height/2) or
-                    x<0 or y<0 or y>height or x>width):
-                self.idToDelete = self.transitionId
-                self.transitionId = 0
-        sc.update_idletasks()
+            _slide_transition(self, canvas, canvas_size)
+        canvas.update_idletasks()
     except Exception as e:
+        clear_prepared(self)
         self.idToDelete = self.transitionId
         self.transitionId = 0
         log_exception(e)

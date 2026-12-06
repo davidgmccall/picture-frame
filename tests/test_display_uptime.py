@@ -11,6 +11,7 @@ class UptimeTests(unittest.TestCase):
         m = load_display()
         m.START_DATE = datetime(2026, 11, 25, 12)
         d = m.Display.__new__(m.Display)
+        d.webServerProcess = None
         d.varLock = threading.RLock()
         d.helpMenu = Mock()
         with patch.object(m, 'datetime') as clock:
@@ -28,8 +29,10 @@ class UptimeTests(unittest.TestCase):
     def test_callbacks_target_owning_display(self):
         m = load_display()
         first = m.Display.__new__(m.Display)
+        first.webServerProcess = None
         first.varLock = threading.RLock()
         second = m.Display.__new__(m.Display)
+        second.webServerProcess = None
         second.varLock = threading.RLock()
         for d in (first, second):
             d.setAnimation = Mock()
@@ -39,7 +42,7 @@ class UptimeTests(unittest.TestCase):
         @m.resetTS
         def action(self, value):
             return value
-        with patch.object(m, 'writeToWebServer') as send, patch.object(m.time, 'time', return_value=123):
+        with patch.object(m.Display, 'writeToWebServer') as send, patch.object(m.time, 'time', return_value=123):
             self.assertEqual(action(second, 42), 42)
             send.assert_called_once_with('i:start=123\n')
         second.setAnimation.assert_called_once_with(False)

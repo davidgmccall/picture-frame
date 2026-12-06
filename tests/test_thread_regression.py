@@ -12,6 +12,7 @@ class ThreadRegressionTests(unittest.TestCase):
     def setUp(self):
         self.m = load_display()
         self.d = self.m.Display.__new__(self.m.Display)
+        self.d.webServerProcess = None
         self.d.threadQuit = False
         self.d.varLock = threading.RLock()
         self.d.imageThreadEvent = threading.Event()

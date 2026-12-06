@@ -75,8 +75,9 @@ class DatabaseBranchTests(unittest.TestCase):
             def connection():
                 yield conn
             with patch.object(db.os, 'stat', side_effect=disappearing_stat):
-                with self.assertRaisesRegex(OSError, 'Photo directory unavailable'):
+                with self.assertRaisesRegex(OSError, 'Photo directory unavailable') as caught:
                     db._finish_scan(str(self.photos), connection)
+                self.assertIsInstance(caught.exception.__cause__, FileNotFoundError)
             self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 1)
 
     def test_walk_error_preserves_records(self):
@@ -152,6 +153,59 @@ class DatabaseBranchTests(unittest.TestCase):
                     connections[-1].conn.execute('select 1')
         self.assertEqual(len(connections), 2)
 
+    def test_scan_connection_is_lazy_and_closes_on_system_exit(self):
+        db = self.db
+        photo = self.photos / 'a.jpg'
+        photo.touch()
+        with patch.object(db, 'Connection', wraps=db.Connection) as connect:
+            self.assertEqual(self.scan(KeyboardInterrupt()), 1)
+            connect.assert_not_called()
+        (self.photos / 'b.jpg').touch()
+        connections = []
+        original = db.Connection
+
+        def connect(*args, **kwargs):
+            conn = original(*args, **kwargs)
+            connections.append(conn)
+            return conn
+
+        with patch.object(db, 'Connection', side_effect=connect):
+            with self.assertRaises(SystemExit) as caught:
+                self.scan([{}, SystemExit(15)])
+        self.assertEqual(caught.exception.code, 15)
+        self.assertEqual(len(connections), 1)
+        with self.assertRaises(db.sqlite3.ProgrammingError):
+            connections[0].conn.execute('select 1')
+
+    def test_scan_import_policy_is_checked_at_each_open(self):
+        db = self.db
+        imports = self.root / 'imports'
+        imports.mkdir()
+        for name in ('a.jpg', 'b.jpg', 'c.jpg'):
+            (self.photos / name).touch()
+        connections = []
+        original = db.Connection
+        mode = iter((None, str(imports), None))
+
+        def metadata(_):
+            db.IMPORT_DIR = next(mode)
+            return {}
+
+        def connect(*args, **kwargs):
+            conn = original(*args, **kwargs)
+            connections.append(conn)
+            return conn
+
+        with patch.object(db, 'Connection', side_effect=connect), patch.object(db, 'merge_db') as merge:
+            self.assertEqual(self.scan(metadata), 0)
+            merge.assert_called_once()
+        self.assertEqual(len(connections), 2)
+        for conn in connections:
+            with self.assertRaises(db.sqlite3.ProgrammingError):
+                conn.conn.execute('select 1')
+        with original(self.config['FRAME_DB'], copy=False, import_db=False) as conn:
+            self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 3)
+
     def test_legacy_path_conflict_preserves_existing_rows(self):
         db = self.db
         folder = self.photos / '2024' / '2024-02'
@@ -185,7 +239,8 @@ class DatabaseBranchTests(unittest.TestCase):
         db.logger = None
         with patch.object(push_notifications,'push_message') as notify:
             db.copy(self.root/'missing', self.root/'dest')
-            notify.assert_not_called(); db.log_exception.assert_called_once()
+            notify.assert_not_called()
+            db.log_exception.assert_called_once()
         (self.root/'remote.pictures.db').touch()
         @contextmanager
         def stopping_lock():

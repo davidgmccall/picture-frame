@@ -84,3 +84,14 @@ class EnvConfigTests(unittest.TestCase):
         self.assertEqual(cfg.get('DEFAULT', 'COUNT', raw=True), '3')
         self.assertEqual(cfg['other']['COUNT'], 4)
         self.assertEqual(cfg['unknown']['COUNT'], 3)
+
+    def test_conversion_precedes_path_expansion(self):
+        cfg = EnvConfigParser()
+        cfg.read_string('[DEFAULT]\nCOUNT_DIR=+12\nFLAG_FILE=no\nEXPR_DIR=2*3\nVALUE_DIR=none\nLIST_FILE=[1, 2]\nTEXT=plain//text\n')
+        section = cfg['DEFAULT']
+        self.assertEqual(section['COUNT_DIR'], 12)
+        self.assertIs(section['FLAG_FILE'], False)
+        self.assertEqual(section['EXPR_DIR'], 6)
+        self.assertIsNone(section['VALUE_DIR'])
+        self.assertEqual(section['LIST_FILE'], [1, 2])
+        self.assertEqual(section['TEXT'], 'plain//text')

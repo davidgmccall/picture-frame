@@ -1,0 +1,12 @@
+[run]
+branch = True
+source = ci
+omit =
+    */ci/test_*.py
+
+[report]
+include =
+    */ci/application_tests.py
+    */ci/dependencies.py
+    */ci/supply_chain.py
+show_missing = True

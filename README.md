@@ -12,7 +12,7 @@
 ![Recorded JavaScript tests](https://img.shields.io/badge/recorded%20JavaScript%20tests-21%20passing-brightgreen)
 ![Recorded JavaScript coverage](https://img.shields.io/badge/recorded%20JavaScript%20coverage-100%25-brightgreen)
 
-Latest recorded local verification (2026-11-30, Python 3.14.4): **411 Python tests passed (no skips)**, 3,394 executable statements and 948 branches, all covered (100%). All 21 JavaScript tests passed with 100% line, branch and function coverage. These are recorded results, not live CI status. See the [changelog](documentation/CHANGELOG.md).
+Latest recorded local verification (2026-12-06, Python 3.14.4, Phase 8b): **552 Python tests passed (no skips)**, 4,055 executable statements and 1,110 branches, all covered (100%). All 30 CI tooling tests and 20 independent deployment tests passed with 100% statement/branch coverage; all 27 JavaScript tests passed with 100% line, branch and function coverage. These are recorded results, not live CI status. See the [changelog](documentation/CHANGELOG.md).
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
@@ -67,7 +67,7 @@ export PUSHOVER_CONFIG_FILE="/absolute/private/path/pushover_secrets.py"
 
 Set the configuration path in the actual launcher or service environment. Use only a trusted private Python configuration file; keep credentials outside Git. No custom `PYTHONPATH` or legacy `local-pushover.pth` file is needed. Notifications remain optional; backend failures do not terminate the frame, and duplicate suppression does not request process exit by default. Use `--nopushover` to disable notifications entirely. Database exception notifications use the backend default application unless `PUSHOVER_DB_APP_TOKEN` is set in the process environment to a configured application token or alias.
 
-For the web interface, install Node.js and npm, then run:
+For the web interface, install Node.js and npm. For a repository-direct web directory or to run the JavaScript tests, install the locked repository dependencies:
 
 ```bash
 (cd webserver && npm ci)
@@ -93,12 +93,17 @@ Both INI files use `[DEFAULT]` settings with optional hostname-specific override
 | `FRAME_DB` | SQLite catalog path |
 | `ICON_DIR` | Directory for weather icons and optional solar icon overrides |
 | `IMPORT_DIR` | Optional database exchange directory; `None` disables it |
-| `WEB_DIR` | Absolute path to the repository's `webserver/` directory; empty disables it |
+| `WEB_DIR` | Absolute path to the repository's `webserver/` or an existing external runtime directory; empty disables it |
 | `VIEW_DURATION` | Photo display duration in seconds |
 | `ANIMATION_DURATION` | Animation timing in milliseconds |
-| `SHOW_TIME` | Clock and weather panel |
+| `ALLOW_COLLAGE` | Initial automatic collage setting |
+| `SHOW_TIME` | Initial clock and weather panel setting |
 | `WEATHER_API_KEY` | OpenWeather API credential |
 | `SCAN_EXTS` | List of file extensions scanned by the catalog tool |
+
+**Display menu controls:** `Animation → Allow Collage: Yes/No` toggles automatic collage selection for the current session. Turning it off lets an in-progress collage finish; `Force Collage` still requests a single collage even when automatic selection is off. `File → Toggle Time` shows or hides the right-hand clock and weather panel. The pane measures its content, respects `INFO_PANE_WIDTH` as a minimum (200 pixels when `None`), and grows for longer labels without shrinking on shorter ones during the session. Restarting restores the INI settings.
+
+**Fullscreen startup:** the window is constructed while withdrawn, then mapped with a fullscreen request (not a competing maximization request). A bounded startup verification retries at approximately 250 ms and 1 s if fullscreen is not confirmed, and logs a warning after the final check at approximately 2.5 s. Normal menu and exit controls remain available; fullscreen support depends on the desktop window manager.
 
 **Bundled solar icons:** `assets/sunrise-6.gif` and `assets/sunset-6.gif` are included. A file with the same name in `ICON_DIR` takes precedence. Keep `ICON_DIR` writable for downloaded weather icons.
 
@@ -118,21 +123,23 @@ python picturesDB5.py
 ./start-picture-frame.bash --nopushover
 ```
 
-Run the scanner only against an available photo library: it removes catalog entries for missing files. Back up an existing database before scanning or importing. The portable `start-picture-frame.bash` launcher runs in the foreground, works from any working directory, and forwards arguments unchanged. It uses `python3` from PATH by default; override it with `PYTHON=/absolute/path/to/python ./start-picture-frame.bash --nopushover`. Activate your virtual environment first if applicable. Local deployment wrappers such as `picture-frame.bash` are not distributed.
+Run the scanner only against an available photo library: it removes catalog entries for missing files. Back up an existing database before scanning or importing. The portable `start-picture-frame.bash` launcher runs in the foreground, works from any working directory, and forwards application arguments unchanged. It uses `python3` from PATH by default; override it with `PYTHON=/absolute/path/to/python ./start-picture-frame.bash --nopushover`. Activate your virtual environment first if applicable. Local deployment wrappers such as `picture-frame.bash` are not distributed.
 
 ## Automatic source restart
 
-Source Monitor v1.0.0 is installed from the checksum-pinned wheel in `requirements.txt`. Automatic restart is enabled by default, even when playback is paused. The monitored sources include application Python, the active adjacent `picture-frame.ini`, and selected bundled and configured web server files. The scanner's separate `picturesDB5.ini`, photos, catalogs and generated output are not monitored.
+Source Monitor v1.0.0 is installed from the checksum-pinned wheel in `requirements.txt`. Automatic restart is enabled by default, even when playback is paused. The monitored sources include application Python, the active adjacent `picture-frame.ini`, and, on hosts with the web server enabled at startup, selected bundled and configured web server files, including runtime images and metadata under the bundled `webserver/icons/` and `webserver/favicon/`. Display-only hosts (empty `WEB_DIR`) do not watch or validate web assets and do not require Node.js for automatic source restart. Editable artwork such as `.xcf` and `.psd`, hidden files and development trees do not trigger a restart. The scanner's separate `picturesDB5.ini`, photos, catalogs and generated output are not monitored.
 
 The application polls selected runtime sources every five seconds, independently of playback, and waits for ten seconds without newly observed changes before restarting. Editable local installations of Pushover and Source Monitor are included when identified through their installation metadata; ordinary wheel installations are not monitored. Tests, caches, private Pushover credentials and unrelated directories are excluded. A failed scan or invalid changed file defers restart until the batch passes preflight. Monitoring is metadata-based and validation does not guarantee successful imports or startup. Use `--no-auto-restart` to disable automatic source-triggered restarts; this does not disable normal scheduled or manual operations.
 
-Changed Python, configuration and selected web files are checked before restart (including Node syntax checks for changed JavaScript). The existing process stops workers and the web server before replacement, retaining the Python interpreter and original arguments. Incomplete worker/server cleanup aborts replacement and exits the display; relaunch it manually or through a service. Changing package manifests does not install npm dependencies. Manual web restart remains available with `--no-auto-restart`.
+Changed Python, configuration and selected enabled web files are checked before restart (including Node syntax checks for changed JavaScript). Validation warnings identify the affected source path and distinguish a missing Node executable from a missing file; consecutive identical validation warnings are limited to once per minute while validation retries continue. The existing process stops workers and the web server before replacement, retaining the Python interpreter and original arguments. Incomplete worker/server cleanup aborts replacement and exits the display; relaunch it manually or through a service. For a managed external web directory, changing package manifests triggers a staged host-local dependency installation on restart. Repository-direct deployments still require manual npm installation. Manual web restart remains available with `--no-auto-restart`.
 
 ## Browser interface
 
 Install the web dependencies with `(cd webserver && npm ci)` if not already installed. Set `WEB_DIR` in `picture-frame.ini` to the absolute path of `webserver/` with a trailing slash. Run `printf '%s/webserver/\n' "$PWD"` from the repository root to obtain the path. Restart the frame; Python launches the Node server automatically. Open `http://localhost:8000/` on the frame or use its LAN address on another device.
 
-**Security:** The web interface has no authentication and exposes control and log endpoints, including restart and power controls. Use it only on a trusted private network; do not forward port 8000 to the internet. Power commands may require operating-system privileges. Do not grant unrestricted sudo access just to enable these controls.
+For an existing runtime directory outside the repository (for example `$HOME/FramePhotosWeb` or `$HOME/PicturesWeb`), set `WEB_DIR` to that absolute directory instead. Before starting Node, Python automatically deploys changed webserver assets as regular files, including after exec-based restarts, regardless of launcher. Only allowlisted runtime assets are copied from `icons/` and `favicon/`; previously deployed development artwork is removed if its manifest checksum still matches. Existing managed symlinks are migrated automatically, including `node_modules`, which becomes a real host-local dependency directory installed with `npm ci --omit=dev --ignore-scripts`. A fingerprint of both package manifests and the Node version, platform, architecture and ABI determines when to reinstall. The first installation or a changed fingerprint may need registry access; unchanged startups never invoke npm. Dependency installation and validation occur before live assets are modified. A content manifest records ownership, and changed deployments have recoverable before/after snapshots in host-local `~/.local/state/picture-frame/`. Asset-only backups omit unchanged dependency trees; a changed dependency tree is backed up in full. Successful changed deployments retain the five newest valid snapshots per destination, with safeguards for incomplete, pending and damaged backups. A current deployment creates no additional backup. Use `--list-backups` to inspect snapshot sizes and `--prune KEEP` to explicitly reduce retention. Unknown or independently modified files are preserved by refusing conflicting deployment; generated images, logs and unrelated top-level entries are not managed. External directories must already exist; overlapping source/destination trees are refused. Paths resolving inside the repository and empty `WEB_DIR` are left alone. Use `--no-deploy` to bypass deployment for troubleshooting; the flag survives internal restarts. See [deployment instructions](documentation/DEPLOY-WEBSERVER.md) for migration, recovery and rollback.
+
+**Security:** Authentication is optional and disabled by default for compatibility. Without authentication, any client that can reach port 8000 can read photos, metadata and logs or control the frame. Configure `WEB_AUTH_ENABLED`, `WEB_AUTH_USERNAME`, `WEB_AUTH_PASSWORD_FILE`, `WEB_BIND_ADDRESS`, `WEB_ALLOWED_HOSTS` and optionally `WEB_PUBLIC_ORIGIN` as described in [web access security](documentation/WEB-ACCESS-SECURITY.md). Authentication uses HTTP Basic and requires TLS or an encrypted connection to protect credentials in transit. The only unauthenticated application endpoint when authentication is enabled is a constant `/health` liveness response. All command routes now require POST and `X-Frame-Command: 1`; browser requests with a foreign Origin or non-same-origin Fetch Metadata are rejected. Legacy GET controls return 405. The browser sends the required headers automatically; update external scripts as described in [web command security](documentation/WEB-COMMAND-SECURITY.md). Use it only on a trusted private network with firewall restrictions; do not forward port 8000 to the internet. Power controls additionally require `X-Frame-Power: confirmed`. These command headers and origin checks are not authentication or DNS-rebinding protection; configure the explicit Host allowlist separately. Do not grant unrestricted sudo access just to enable these controls. See [noninteractive shutdown and reboot](documentation/POWER-COMMAND-SECURITY.md) for exact sudoers rules and safe authorization checks. Keep the host-local deployment state directory owned by the frame user and inaccessible to group/other users (mode `0700`); the helper refuses unsafe state directories and symlinked metadata or backup blob directories. See [security audit](documentation/DEPLOYMENT-SECURITY-AUDIT.md) for remaining risks and local verification.
 
 ## Testing and development
 
@@ -181,6 +188,8 @@ python3 -m benchmarks.benchmark_frame
 python3 -m benchmarks.benchmark_indexes
 python3 -m benchmarks.benchmark_memory
 python3 -m benchmarks.benchmark_stability --iterations 200
+# On an already-current external web deployment (read-only):
+python3 -m benchmarks.benchmark_deployment --dest "$HOME/PicturesWeb"
 ```
 
 Benchmarks use synthetic data and temporary databases. The frame and stability
@@ -195,6 +204,40 @@ run headless Python 3.13 tests with a 100% combined statement/branch coverage
 requirement, plus Node.js 22 tests with 100% line, branch and function coverage required in a separate job. GitLab's
 existing security scanning templates remain enabled. Reports are available as
 CI artifacts; no personal INI files or startup script are required. The JavaScript badge describes the enforced threshold, not a live measurement.
+
+CI pins GitHub Actions by full commit SHA, disables persisted checkout credentials,
+requires binary Python distributions and checks installed dependencies, and uses
+lockfile-based npm installation without lifecycle scripts. The JavaScript job
+also fails if the npm audit reports vulnerabilities or cannot complete. Python
+package inventories accompany coverage reports. Python CI requires reviewed
+SHA-256 wheel locks for the tests and the separately isolated vulnerability
+scanner. Generate both locks before publishing CI changes; see
+[CI dependency reproducibility](documentation/CI-DEPENDENCY-REPRODUCIBILITY.md)
+and [CI supply-chain hardening](documentation/CI-SUPPLY-CHAIN.md).
+Both Python CI jobs run `bash ci/verify_python.bash`, which invokes
+`python -m coverage run -m ci.application_tests`.
+The runner fetches Pushover v1.1.0 from a pinned GitHub commit, verifies its
+SHA-256, and requires all four offline integration tests to be discovered,
+with no skipped application tests. It does not install Pushover or send live
+notifications. For offline verification, pass `--pushover-source /path/to/pushover.py`
+with an exact copy of the pinned source. See
+[CI Pushover integration](documentation/CI-PUSHOVER-8A.md).
+Both Python CI jobs also enforce independent 100% statement/branch coverage
+of the three CI tools, using `bash ci/coverage_tooling.bash` after installing
+locked dependencies. Offline unit tests exercise command construction,
+validation, failure handling and publication boundaries. Reports are saved to
+`ci-reports/tooling/` without modifying application coverage data. See
+[CI tooling coverage](documentation/CI-TOOLING-8B.md).
+Both providers use `bash ci/verify_javascript.bash` for the locked npm install,
+coverage and vulnerability audit. Python tooling and deployment tests require
+nonempty, unskipped runs; JavaScript also rejects cancelled and todo tests.
+Verification logs, package inventories and JavaScript audit reports are collected
+under ignored `ci-reports/`. See [CI consistency audit](documentation/CI-AUDIT-8C.md).
+
+CI also requires SHA-512 npm integrity entries and digest-pinned GitLab job
+images. Run `python3 ci/supply_chain.py generate` to complete the initial
+registry-verified migration, then `python3 ci/supply_chain.py check` before
+publishing. See [CI artifact integrity](documentation/CI-ARTIFACT-INTEGRITY.md).
 
 ## License
 
