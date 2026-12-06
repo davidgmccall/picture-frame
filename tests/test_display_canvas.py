@@ -50,6 +50,29 @@ class CanvasTests(unittest.TestCase):
                                  [call(1-i, *pos) for i, pos in enumerate(positions)])
         m.logException.assert_not_called()
 
+    def test_two_photo_split_centers_photos_in_cells_for_each_orientation(self):
+        d, m = self.d, self.m
+        cases = (
+            (((30, 60), (40, 60)), ((25, 40), (75, 40)), (50, 80)),
+            (((60, 30), (60, 40)), ((50, 20), (50, 60)), (100, 40)),
+            (((30, 60), (60, 30)), ((25, 40), (75, 40)), (50, 80)),
+            (((10, 90), (180, 30)), ((50, 20), (50, 60)), (100, 40)),
+        )
+        for sizes, (first, second), cell_size in cases:
+            with self.subTest(sizes=sizes):
+                d.collage = dict(count=0, numImages=2, scale=.5)
+                d.currentImages = [{'original': Mock(size=size)} for size in sizes]
+                d._updateCanvasImage = Mock()
+                d.setImage.reset_mock()
+                d.createCanvasImages(50, 40, 110, 90)
+                self.assertEqual(d._updateCanvasImage.call_args_list, [
+                    call(-1, *second, CENTER), call(-2, *first, CENTER),
+                ])
+                self.assertEqual(d.setImage.call_args_list, [
+                    call(*cell_size, -1), call(*cell_size, -2),
+                ])
+        m.logException.assert_not_called()
+
     def test_single_and_failures(self):
         d,m = self.d,self.m
         d.collage = dict(count=-1)

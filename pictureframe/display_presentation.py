@@ -1,5 +1,29 @@
 """Canvas rendering and label presentation with caller-owned widget/image state."""
+from math import prod
 from tkinter import CENTER, NE, NW, SE, SW
+from .image_processing import fit_size
+
+
+def _split_side_by_side(sizes, width, height):
+    """Choose a split; mixed pairs use the larger total uncropped photo area."""
+    if all(w <= h for w, h in sizes):
+        return True
+    if all(w >= h for w, h in sizes):
+        return False
+    side_area = sum(prod(fit_size(w, h, width / 2, height) or (0, 0)) for w, h in sizes)
+    stack_area = sum(prod(fit_size(w, h, width, height / 2) or (0, 0)) for w, h in sizes)
+    return side_area >= stack_area
+
+
+def _split_geometry(x, y, images):
+    # Use the actual canvas, not the overscan used for the slideshow's slow zoom.
+    width, height = int(2 * x), int(2 * y)
+    sizes = [info['original'].size for info in images[-2:]]
+    if _split_side_by_side(sizes, width, height):
+        half = width // 2
+        return half, height, ((half + half // 2, height // 2), (half // 2, height // 2))
+    half = height // 2
+    return width, half, ((width // 2, half + half // 2), (width // 2, half // 2))
 
 
 def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
@@ -11,12 +35,19 @@ def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
     lastIndex=-2
     if collage['count'] == 0:
         lastIndex=-collage['numImages']-1
+    split = collage['count'] >= 0 and collage['numImages'] == 2
+    if split:
+        cell_width, cell_height, centers = _split_geometry(x, y, images)
     for i in range(-1,lastIndex,-1):
         if abs(i) > len(images):
             continue
         anchor=CENTER
         if collage['count'] < 0:
             noErrors=resize(w,h,i)
+        elif split:
+            slot = collage['count'] - i - 1
+            xx, yy = centers[slot]
+            noErrors = resize(cell_width, cell_height, i)
         else:  # Active slots belong to the four- or five-image layout.
             scale = collage['scale']
             noErrors=resize(w*scale,h*scale,i)

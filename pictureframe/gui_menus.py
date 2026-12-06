@@ -37,6 +37,8 @@ def getAnimationMenu(self, menu, resetRestartTS):
                                        underline=0)
         self.animationMenu.add_command(label="Force Collage", command=self.forceCollage)
         self.animationMenu.add_command(command=self.toggleCollage)
+        self.animationMenu.add_command(label="Force Collage: Two-Photo Split",
+                                       command=lambda: self.forceCollage(two_photo_split=True))
         self.setAllowCollage(self.allowCollage)
         self.setViewDuration(self.viewDuration)
         self.setAnimation(self.animate)

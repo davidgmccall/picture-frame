@@ -1,5 +1,5 @@
 """Exercise automatic and manual collage selection without a GUI."""
-from pictureframe.collage_state import FOUR_COLLAGE, FIVE_COLLAGE
+from pictureframe.collage_state import FOUR_COLLAGE, FIVE_COLLAGE, TWO_COLLAGE
 import unittest
 import threading
 from unittest.mock import Mock, patch
@@ -97,6 +97,23 @@ class CollageSelectionTests(unittest.TestCase):
                 d.cancelCollage()
                 self.assertIsNot(d.collage, m.NO_COLLAGE)
                 self.assertEqual(d.collage, m.NO_COLLAGE)
+
+    def test_force_two_photo_split_loads_exactly_two_slots_without_random_selection(self):
+        d, m = self.d, self.m
+        with patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow') as rand:
+            d.forceCollage(two_photo_split=True)
+            self.assertTrue(d.stepAnimation())
+            self.assertEqual(d.collage, TWO_COLLAGE)
+            self.assertIsNot(d.collage, TWO_COLLAGE)
+            self.assertEqual(d.viewDuration, 1)
+            self.assertTrue(d.stepAnimation())
+            self.assertEqual(d.collage['count'], 0)
+            self.assertEqual(d.getNextImage.call_count, 2)
+            self.assertEqual(d.viewDuration, 10)
+            self.assertFalse(d.stepAnimation())
+            self.assertEqual(d.collage['count'], -1)
+            d.transition.assert_called_once_with()
+            rand.assert_not_called()
 
     def test_cancel_pending(self):
         d = self.d

@@ -92,6 +92,10 @@ class MenuTests(unittest.TestCase):
                 self.assertIs(result, builder(display, Mock(), Mock(), *args))
                 menu.assert_called_once()
                 calls = result.add_command.call_args_list
+                if name == 'Animation':
+                    split = calls[-1].kwargs
+                    self.assertEqual(split['label'], 'Force Collage: Two-Photo Split')
+                    calls = calls[:-1]
                 self.assertEqual(len(calls), len(methods))
                 for call, method in zip(calls, methods, strict=True):
                     call.kwargs['command']()
@@ -99,6 +103,9 @@ class MenuTests(unittest.TestCase):
                         getattr(display, method).assert_called_once_with()
                 if name == 'Text':
                     self.assertEqual([c.args for c in display.sendText.call_args_list], [('111','One'),('222','Two'),('333','Three')])
+                if name == 'Animation':
+                    split['command']()
+                    self.assertEqual(display.forceCollage.call_args.kwargs, {'two_photo_split': True})
 
     @patch('pictureframe.gui_menus.BooleanVar')
     @patch('pictureframe.gui_menus.StringVar')

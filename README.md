@@ -16,7 +16,7 @@ Recorded Phase 8c CI verification for `1fa4313` (2026-12-06, Python 3.13): **552
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
-**Latest release:** `v2.3.0`. **Next release candidate:** `v2.3.1`. See the [changelog](CHANGELOG.md#unreleased) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
+**Latest release:** `v2.3.1`. **Next release candidate:** `v2.4.0`. See the [changelog](CHANGELOG.md#unreleased) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
 <!-- phase-15b.3-release:end -->
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
@@ -105,7 +105,7 @@ Both INI files use `[DEFAULT]` settings with optional hostname-specific override
 | `WEATHER_API_KEY` | OpenWeather API credential |
 | `SCAN_EXTS` | List of file extensions scanned by the catalog tool |
 
-**Display menu controls:** `Animation → Allow Collage: Yes/No` toggles automatic collage selection for the current session. Turning it off lets an in-progress collage finish; `Force Collage` still requests a single collage even when automatic selection is off. `File → Toggle Time` shows or hides the right-hand clock and weather panel. The pane measures its content, respects `INFO_PANE_WIDTH` as a minimum (200 pixels when `None`), and grows for longer labels without shrinking on shorter ones during the session. Restarting restores the INI settings.
+**Display menu controls:** `Animation → Allow Collage: Yes/No` toggles automatic collage selection for the current session. Turning it off lets an in-progress collage finish; `Force Collage` still requests a single collage even when automatic selection is off. `Force Collage: Two-Photo Split` shows the next two photos side by side for portrait pairs or stacked for landscape pairs. Mixed pairs use the arrangement that shows both photos with the most combined screen area. `File → Toggle Time` shows or hides the right-hand clock and weather panel. The pane measures its content, respects `INFO_PANE_WIDTH` as a minimum (200 pixels when `None`), and grows for longer labels without shrinking on shorter ones during the session. Restarting restores the INI settings.
 
 **Fullscreen startup:** the window is constructed while withdrawn, then mapped with a fullscreen request (not a competing maximization request). A bounded startup verification retries at approximately 250 ms and 1 s if fullscreen is not confirmed, and logs a warning after the final check at approximately 2.5 s. Normal menu and exit controls remain available; fullscreen support depends on the desktop window manager.
 

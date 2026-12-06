@@ -6,7 +6,26 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.3.1.
+Candidate for v2.4.0.
+
+### Added
+
+- Choose **Animation → Force Collage: Two-Photo Split** to display the next
+  two photos, even when automatic collages are turned off. Portrait pairs
+  appear side by side, landscape pairs stack, and mixed pairs use the
+  arrangement with the most combined visible photo area. Both photos retain
+  their original aspect ratios.
+- The original **Force Collage** option and automatic collage selection
+  continue to use the four- and five-photo layouts.
+
+### Verification
+
+- 566 application tests passed with 100% statement and branch coverage.
+- Real Tk checks on RasPad covered portrait and landscape pairs, both
+  mixed-pair arrangements, and alignment on an odd-sized canvas. The
+  RasPad physical-screen trial also passed.
+
+## [2.3.1] - 2026-12-06
 
 ### Changed
 

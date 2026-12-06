@@ -138,7 +138,7 @@ CLICKSEND_PASSWORD     = settings["CLICKSEND_PASSWORD"]
 
 LOG_FILE, TEMP_FILE = resolve_frame_paths(LOG_FILE, TEMP_FILE)
 
-from pictureframe.collage_state import NO_COLLAGE, advance_slot
+from pictureframe.collage_state import NO_COLLAGE, TWO_PHOTO_SPLIT, advance_slot
 
 START_WEBSERVER    = (WEB_DIR and os.path.exists(WEB_DIR))
 
@@ -540,11 +540,11 @@ class Display():
     def toggleCollage(self):
         self.setAllowCollage(not self.allowCollage)
 
-    def forceCollage(self):
+    def forceCollage(self, *, two_photo_split=False):
         """Request a one-off collage, even when automatic collages are disabled."""
         self.cancelCollage()
         self.setAnimation(True)
-        self._forceCollage = True
+        self._forceCollage = TWO_PHOTO_SPLIT if two_photo_split else True
         self.viewStartTS = 0
         logger.info("Collage requested manually")
 
