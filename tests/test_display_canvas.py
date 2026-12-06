@@ -4,6 +4,7 @@ import time
 from tkinter import CENTER, NE, NW, SE, SW
 from unittest.mock import Mock, patch, call
 from PIL import Image
+from pictureframe import display_presentation
 from test_support import make_display
 
 
@@ -11,6 +12,7 @@ class CanvasTests(unittest.TestCase):
     def setUp(self):
         self.m, self.d = make_display()
         self.d.canvas = Mock()
+        self.d.photoStatus = Mock()
         self.d.setImage = Mock(return_value=True)
 
     def test_collage_layouts(self):
@@ -127,6 +129,86 @@ class CanvasTests(unittest.TestCase):
                     d._updateCanvasImage(-1, 50, 40, CENTER, clip=clip)
                     self.assertEqual(d.currentImages[-1]['canvas'], (expected, (255, 0, 0)))
                     factory.assert_called_once()
+
+    def test_collage_badge_stays_with_photo_and_hides_when_too_small(self):
+        canvas = self.d.canvas
+        canvas.winfo_width.return_value = 300
+        canvas.winfo_height.return_value = 200
+        canvas.create_text.side_effect = (4, 5)
+        canvas.coords.return_value = [300, 0]
+        image = Image.new("RGB", (200, 120), "white")
+        self.addCleanup(image.close)
+        info = dict(canvasID=3, canvasAnchor=NE, resized=image)
+        bounds = {3: (160, -10, 320, 90), 5: (208, 12, 290, 30)}
+        canvas.bbox.side_effect = bounds.__getitem__
+        display_presentation.place_photo_date_badge(canvas, info, '2024/02/29')
+        canvas.coords.assert_any_call(5, 292, 8)
+        canvas.coords.assert_any_call(4, 294, 10)
+        self.assertEqual(info["dateColors"], ("#161616", "#fafafa"))
+        self.assertEqual(info['dateBadge'], (4, 5))
+        bounds[3] = (260, 0, 300, 20)
+        display_presentation.place_photo_date_badge(canvas, info, '2024/02/29')
+        canvas.itemconfigure.assert_any_call(4, state='hidden')
+        canvas.itemconfigure.assert_any_call(5, state='hidden')
+        self.assertEqual(canvas.create_text.call_count, 2)
+        canvas.create_rectangle.assert_not_called()
+        display_presentation.remove_photo_date_badge(canvas, info)
+        canvas.delete.assert_called_once_with(4, 5)
+        self.assertNotIn('dateBadge', info)
+
+    def test_center_photo_date_stays_centered_as_zoom_rounding_changes(self):
+        canvas = self.d.canvas
+        canvas.winfo_width.return_value = 301
+        canvas.winfo_height.return_value = 201
+        canvas.coords.return_value = [150.5, 100.5]
+        canvas.create_text.side_effect = (4, 5)
+        image = Image.new("RGB", (100, 80), "black")
+        self.addCleanup(image.close)
+        info = dict(canvasID=3, canvasAnchor=CENTER, resized=image)
+        bounds = {3: (100, 60, 200, 140), 5: (115, 113, 185, 132)}
+        canvas.bbox.side_effect = bounds.__getitem__
+        display_presentation.place_photo_date_badge(canvas, info, '2024/02/29')
+        bounds[3] = (100, 60, 202, 142)
+        display_presentation.place_photo_date_badge(canvas, info, '2024/02/29')
+        canvas.coords.assert_any_call(5, 150.5, 132)
+        canvas.coords.assert_any_call(5, 150.5, 134)
+        anchors = [entry.kwargs['anchor'] for entry in canvas.itemconfigure.call_args_list
+                   if 'anchor' in entry.kwargs]
+        self.assertEqual(info['dateColors'], ('#fafafa', '#161616'))
+        self.assertEqual(anchors, ['s', 's', 's', 's'])
+
+    def test_canvas_publication_places_the_date_for_single_and_collage_photos(self):
+        d = self.d
+        d.collage = dict(count=0, numImages=2)
+        d.currentImages = [dict(dateText='2024/02/29'), dict(dateText='2019/03/02')]
+        with patch.object(display_presentation, 'publish_canvas_image'), patch.object(
+            display_presentation, 'place_photo_date_badge',
+        ) as place:
+            d._updateCanvasImage(-2, 25, 40, CENTER, clip=(50, 80))
+            place.assert_called_once_with(d.canvas, d.currentImages[0], '2024/02/29')
+            d.collage = self.m.NO_COLLAGE.copy()
+            d.currentImages = [d.currentImages[1]]
+            d._updateCanvasImage(-1, 50, 40, CENTER)
+            place.assert_called_with(d.canvas, d.currentImages[0], '2019/03/02')
+            self.assertEqual(place.call_count, 2)
+
+    def test_empty_photo_status_container_is_unmapped(self):
+        d = self.d
+        d.photoStatus.pack_slaves.return_value = []
+        d._syncPhotoStatus()
+        d.photoStatus.place_forget.assert_called_once()
+        d.photoStatus.place.assert_not_called()
+
+    def test_date_metadata_belongs_to_the_photo_and_unknown_dates_are_empty(self):
+        d = self.d
+        d.currentImages = [dict(dateText='2020/02/03'), {}]
+        d.isShowingThisDay = Mock(return_value=False)
+        d.textFrame = None
+        d.addShowingDayYear(dict(year=2024, month=2, day=29))
+        self.assertEqual([photo['dateText'] for photo in d.currentImages],
+                         ['2020/02/03', '2024/02/29'])
+        d.addShowingDayYear(dict(year=None, month=None, day=None))
+        self.assertEqual(d.currentImages[-1]['dateText'], '')
 
     def test_single_and_failures(self):
         d,m = self.d,self.m
@@ -250,6 +332,7 @@ class CanvasTests(unittest.TestCase):
         d.minTemp=30
         d.maxTemp=60
         d.sunrise=d.sunset=time.struct_time((2026,1,1,7,30,0,3,1,-1))
+        d.collage = m.NO_COLLAGE.copy()
         d.paint()
         d.createCanvasImages.assert_called_once_with(50,40,102,82)
         d._growInfoPane.assert_called_once_with()

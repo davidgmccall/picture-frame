@@ -1,7 +1,9 @@
 """Canvas rendering and label presentation with caller-owned widget/image state."""
 from contextlib import closing
+from datetime import date
 from math import prod
 from tkinter import CENTER, NE, NW, SE, SW
+from PIL import ImageStat
 from .image_processing import fit_size
 
 
@@ -121,6 +123,76 @@ def publish_canvas_image(canvas, info, x, y, anchor, photo_factory, *, clip=None
     info["canvasSource"] = source
     info["canvasAnchor"] = anchor
     info["canvasClip"] = clip
+
+
+def photo_date_text(row, anniversary):
+    """Format the catalog date shared by single-photo and collage badges."""
+    try:
+        taken = date(row["year"], row["month"], row["day"])
+    except (TypeError, ValueError):
+        return ""
+    text = taken.isoformat().replace("-", "/")
+    return f"⋳ {text} ⋻" if anniversary else text
+
+
+def remove_photo_date_badge(canvas, info):
+    items = info.pop("dateBadge", None)
+    if items is not None:
+        canvas.delete(*items)
+
+
+def _date_badge_colors(image, image_bounds, text_bounds):
+    """Sample the pixels under the label, accounting for the centered crop."""
+    left, top, right, bottom = image_bounds
+    x1, y1, x2, y2 = text_bounds
+    crop_x = image.width // 2 - (right - left) // 2 - left
+    crop_y = image.height // 2 - (bottom - top) // 2 - top
+    with image.crop((x1 + crop_x, y1 + crop_y, x2 + crop_x, y2 + crop_y)) as patch:
+        with patch.convert("L") as luminance:
+            bright = ImageStat.Stat(luminance).median[0] >= 145
+    return ("#161616", "#fafafa") if bright else ("#fafafa", "#161616")
+
+
+def place_photo_date_badge(canvas, info, text):
+    """Keep the badge within the visible photo as the canvas image grows."""
+    image_bounds = canvas.bbox(info["canvasID"])
+    left, top, right, bottom = image_bounds
+    width, height = canvas.winfo_width(), canvas.winfo_height()
+    # Use the layout anchor for direction. A centered image's rounded
+    # bounding box can shift by a pixel as the image grows.
+    x, y = canvas.coords(info["canvasID"])
+    image_anchor = info["canvasAnchor"]
+    centered = image_anchor == CENTER and (x, y) == (width / 2, height / 2)
+    to_right = x > width / 2 or (x == width / 2 and image_anchor in (NW, SW))
+    to_top = y < height / 2 or (y == height / 2 and image_anchor in (SW, SE))
+    left, top = max(0, left), max(0, top)
+    right, bottom = min(width, right), min(height, bottom)
+    edge, offset = 8, 2
+    if "dateBadge" not in info:
+        font = ("TkDefaultFont", 15, "bold")
+        shadow = canvas.create_text(0, 0, text=text, fill="#181818", font=font)
+        label = canvas.create_text(0, 0, text=text, fill="#eeeeee", font=font)
+        info["dateBadge"] = shadow, label
+    shadow, label = info["dateBadge"]
+    anchor = "s" if centered else ("n" if to_top else "s") + ("e" if to_right else "w")
+    for item in (shadow, label):
+        canvas.itemconfigure(item, anchor=anchor, state="normal")
+    text_x = x if centered else right - edge if to_right else left + edge
+    text_y = top + edge if to_top else bottom - edge
+    canvas.coords(label, text_x, text_y)
+    canvas.coords(shadow, text_x + offset, text_y + offset)
+    x1, y1, x2, y2 = canvas.bbox(label)
+    if x1 < left or x2 + offset > right or y1 < top or y2 + offset > bottom:
+        canvas.itemconfigure(label, state="hidden")
+        canvas.itemconfigure(shadow, state="hidden")
+        return
+    if "dateColors" not in info:
+        foreground, shade = _date_badge_colors(info["resized"], image_bounds, (x1, y1, x2, y2))
+        canvas.itemconfigure(label, fill=foreground)
+        canvas.itemconfigure(shadow, fill=shade)
+        info["dateColors"] = foreground, shade
+    canvas.tag_raise(shadow)
+    canvas.tag_raise(label)
 
 
 def set_label_text(label, text):

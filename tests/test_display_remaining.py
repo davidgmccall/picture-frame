@@ -28,24 +28,19 @@ class DisplayRemainingTests(unittest.TestCase):
         with patch.object(m.tkFont, 'Font') as font:
             font.return_value.measure.side_effect = len
             self.assertIn('⋯', d.getCurrentImageText())
-        d.showingDayFrame = None
+        d.currentImages = [{}]
         d.textFrame = Mock()
         d.textLabel = Mock()
         text_frame = d.textFrame
         d.isShowingThisDay = Mock(return_value=True)
-        with patch.object(m, 'Frame') as frame, patch.object(m, 'Label') as label:
-            label.return_value = MagicMock()
-            d.addShowingDayYear(dict(year=2020, month=2, day=3))
-            frame.assert_called_once_with(d.photoStatus, background='black',
-                highlightbackground='white', highlightcolor='white', highlightthickness=4)
-            frame.return_value.pack.assert_called_once_with(side=m.BOTTOM)
-            self.assertEqual(label.call_args.kwargs['text'], '⋳ 2020/02/03 ⋻')
-            text_frame.destroy.assert_called_once()
-            self.assertIsNone(d.textLabel)
-            self.assertIsNone(d.textFrame)
-            d.isShowingThisDay.return_value = False
-            d.addShowingDayYear(dict(year=2021, month=4, day=5))
-            label.return_value.__setitem__.assert_called_with('text', '2021/04/05')
+        d.addShowingDayYear(dict(year=2020, month=2, day=3))
+        self.assertEqual(d.currentImages[-1]['dateText'], '⋳ 2020/02/03 ⋻')
+        text_frame.destroy.assert_called_once()
+        self.assertIsNone(d.textLabel)
+        self.assertIsNone(d.textFrame)
+        d.isShowingThisDay.return_value = False
+        d.addShowingDayYear(dict(year=2021, month=4, day=5))
+        self.assertEqual(d.currentImages[-1]['dateText'], '2021/04/05')
 
     def test_people(self):
         m, d = self.m, self.d
@@ -124,7 +119,7 @@ class DisplayRemainingTests(unittest.TestCase):
     def test_send_text(self):
         m, d = self.m, self.d
         d.textFrame = None
-        d.showingDayLabel = {'text': '2020/02/03'}
+        d.currentImages = [{'dateText': '2020/02/03'}]
         d.saveCanvasAsImage = Mock(return_value='photo.png')
         with patch.object(m, 'Frame'), patch.object(m, 'Label') as label, patch.object(m, 'send_picture', return_value='mock-provider') as send:
             label.return_value = MagicMock()

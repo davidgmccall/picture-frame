@@ -6,7 +6,24 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.5.1.
+Candidate for v2.5.2.
+
+### Changed
+
+- Show each collage photo's date inside its own image. The center photo
+  keeps its date centered along the bottom edge as it zooms.
+- Use matching bottom-centered date text for single photos. Dates choose
+  light or dark text based on the photo behind them, with a contrasting
+  shadow and a transparent background.
+- Remove the separate date overlay. Photos with unknown dates remain
+  unlabeled.
+
+### Verification
+
+- Local Tk previews covered the single-photo view and all four collage
+  sizes. The RasPad physical-screen trial confirmed the dates looked good.
+
+## [2.5.1] - 2026-12-06
 
 ### Changed
 
@@ -266,7 +283,8 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.5.0...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.5.1...main
+[2.5.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.1
 [2.5.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.0
 [2.4.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.4.1
 [2.4.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.4.0

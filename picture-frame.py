@@ -315,8 +315,6 @@ class Display():
         self.sunsetIcon = None
         self.sunrise = None
         self.sunset = None
-        self.showingDayFrame = None
-        self.showingDayLabel = None
         self.imageNameFrame = None
         self.imageNameLabel = None
         self.textFrame = None
@@ -351,7 +349,6 @@ class Display():
 
         # Keep photo status badges above the canvas without taking space from it.
         self.photoStatus = Frame(self.editFrame, background="black")
-        self.photoStatus.place(relx=.5, rely=1, anchor="s")
 
         self.canvas.update_idletasks()
 
@@ -572,6 +569,7 @@ class Display():
         last = images[-1] if keep_last else None
         for info in images:
             try:
+                display_presentation.remove_photo_date_badge(self.canvas, info)
                 if not keep_last or info["canvasID"] != last["canvasID"]:
                     self.canvas.delete(info["canvasID"])
             except Exception:
@@ -587,8 +585,11 @@ class Display():
             logException(e)
 
     def _updateCanvasImage(self, i, xx, yy, anchor, *, clip=None):
+        info = self.currentImages[i]
         display_presentation.publish_canvas_image(
-            self.canvas, self.currentImages[i], xx, yy, anchor, ImageTk.PhotoImage, clip=clip)
+            self.canvas, info, xx, yy, anchor, ImageTk.PhotoImage, clip=clip)
+        if info.get("dateText"):
+            display_presentation.place_photo_date_badge(self.canvas, info, info["dateText"])
 
     def addCurrentImage(self,image):
         image_transitions.clear_prepared(self)
@@ -608,8 +609,10 @@ class Display():
         except Exception:
             self.currentImages = previous
             raise
-        if not (self.animate and self.collage['count'] < 0
-                and image_transitions.retain_outgoing(self, previous)):
+        if self.animate and self.collage['count'] < 0 and image_transitions.retain_outgoing(self, previous):
+            for info in previous:
+                display_presentation.remove_photo_date_badge(self.canvas, info)
+        else:
             self._removeCanvasImages(previous, "Unable to remove previous canvas image")
         with self.varLock:
             self.showingThisDay = False
@@ -1465,17 +1468,15 @@ class Display():
         width  = float(sc.winfo_width())
         return display_presentation.shorten_label(text, width, font.measure)
 
-    def addShowingDayYear(self,ymdc):
-        text="{0:04d}/{1:02d}/{2:02d}".format(ymdc["year"],
-                                              ymdc["month"],
-                                              ymdc["day"])
-        if self.isShowingThisDay():
-            text = f"⋳ {text} ⋻"  # ₸
-
-        if not self.showingDayFrame:
-            self.showingDayFrame, self.showingDayLabel = self._createStatusPanel(text, BOTTOM)
+    def _syncPhotoStatus(self):
+        if self.photoStatus.pack_slaves():
+            self.photoStatus.place(relx=.5, rely=1, anchor="s")
         else:
-            self.showingDayLabel['text'] = text
+            self.photoStatus.place_forget()
+
+    def addShowingDayYear(self,ymdc):
+        self.currentImages[-1]["dateText"] = display_presentation.photo_date_text(
+            ymdc, self.isShowingThisDay())
 
         if self.textFrame:
             self.textFrame.destroy()
@@ -1819,6 +1820,7 @@ class Display():
                 self.imageNameFrame.destroy()
                 self.imageNameLabel = None
                 self.imageNameFrame = None
+                self._syncPhotoStatus()
 
             if self.textFrame:
                 self.textFrame.destroy()
@@ -1885,6 +1887,8 @@ class Display():
                       font=("bold testament", 20),
                       text=text)
         label.pack(side=BOTTOM)
+        if side == BOTTOM:
+            self._syncPhotoStatus()
         return panel, label
 
     def _setTextStatus(self, text):
@@ -1897,7 +1901,7 @@ class Display():
         try :
             self._setTextStatus(f"Preparing text to {name} at {number}")
 
-            title    = self.showingDayLabel['text']
+            title = self.currentImages[-1].get("dateText", "")
             logger.info("sendText: title={}".format(title))
 
             fileName = self.saveCanvasAsImage()
