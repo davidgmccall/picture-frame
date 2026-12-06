@@ -6,7 +6,22 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.5.0.
+Candidate for v2.5.1.
+
+### Changed
+
+- With **Allow Collage** enabled, each new layout has a one-in-three
+  chance of showing a single photo. Each two-, three-, four-, and five-photo
+  layout has a one-in-six chance.
+- After a collage finishes, the slideshow draws the next layout immediately.
+  A single photo appears at that point only when drawn.
+
+### Verification
+
+- All 581 application tests passed with 100% statement and branch coverage.
+- The RasPad physical-screen trial confirmed the revised layout mix.
+
+## [2.5.0] - 2026-12-06
 
 ### Added
 
@@ -251,7 +266,8 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.4.1...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.5.0...main
+[2.5.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.0
 [2.4.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.4.1
 [2.4.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.4.0
 [2.3.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.3.1

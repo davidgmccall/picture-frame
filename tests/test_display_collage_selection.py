@@ -54,28 +54,44 @@ class CollageSelectionTests(unittest.TestCase):
 
     def test_automatic_selection(self):
         d, m = self.d, self.m
-        for anniversary, draws, count in [(False, [3], -1), (False, [2, 0], 3), (True, [1], 4), (False, [2, 2], 1), (True, [2], 1), (False, [2, 3], 2)]:
-            with self.subTest(draws=draws), patch.object(d, 'allowCollage', True), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', side_effect=draws):
-                d.collage = m.NO_COLLAGE.copy()
-                d.isShowingThisDay.return_value = anniversary
-                d.stepAnimation()
-                self.assertEqual(d.collage['count'], count)
+        for anniversary in (False, True):
+            for draw, count in enumerate((-1, -1, 1, 2, 3, 4)):
+                with self.subTest(anniversary=anniversary, draw=draw), patch.object(
+                    d, 'allowCollage', True,
+                ), patch.object(m.time, 'time', return_value=100), patch.object(
+                    m.secrets, 'randbelow', return_value=draw,
+                ) as rand:
+                    d.collage = m.NO_COLLAGE.copy()
+                    d.isShowingThisDay.return_value = anniversary
+                    d.stepAnimation()
+                    self.assertEqual(d.collage['count'], count)
+                    self.assertEqual(d.collage['numImages'], max(1, draw))
+                    rand.assert_called_once_with(6)
+
+    def test_completed_collage_draws_next_layout_without_an_extra_single_photo(self):
+        d, m = self.d, self.m
+        d.allowCollage = True
+        d.collage = dict(FOUR_COLLAGE, count=0)
+        with patch.object(m.secrets, 'randbelow', return_value=2) as rand:
+            self.assertTrue(d._advanceCollage())
+        self.assertEqual(d.collage, TWO_COLLAGE)
+        rand.assert_called_once_with(6)
 
     def test_automatic_three_photo_choice_is_reused_while_worker_prepares_rows(self):
         d, m = self.d, self.m
         d.allowCollage = True
         d.getNextImage.side_effect = [False, True]
-        with patch.object(m.secrets, 'randbelow', side_effect=[0, 3]) as rand:
+        with patch.object(m.secrets, 'randbelow', return_value=3) as rand:
             self.assertFalse(d._advanceCollage())
             self.assertEqual(d.collage, m.NO_COLLAGE)
             self.assertTrue(d._advanceCollage())
             self.assertEqual(d.collage, THREE_COLLAGE)
-            self.assertEqual(rand.call_count, 2)
+            rand.assert_called_once_with(6)
             self.assertFalse(d._retryThreePhotoStart)
 
     def test_toggle_automatic_collages_during_playback(self):
         d, m = self.d, self.m
-        with patch.object(m.secrets, 'randbelow', side_effect=[0, 0]) as rand:
+        with patch.object(m.secrets, 'randbelow', return_value=4) as rand:
             self.assertTrue(d._advanceCollage())
             self.assertEqual(d.collage, m.NO_COLLAGE)
             rand.assert_not_called()
@@ -88,7 +104,7 @@ class CollageSelectionTests(unittest.TestCase):
             for count in (2, 1, 0, -1, -1):
                 self.assertTrue(d._advanceCollage())
                 self.assertEqual(d.collage['count'], count)
-            self.assertEqual(rand.call_count, 2)
+            rand.assert_called_once_with(6)
             d.setAnimation.assert_not_called()
 
     def test_manual_collage_when_disabled(self):

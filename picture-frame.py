@@ -1164,7 +1164,7 @@ class Display():
             else:
                 self.collage, self._forceCollage = advance_slot(
                     self.collage, self._forceCollage, self.allowCollage,
-                    self.isShowingThisDay, secrets.randbelow, logger.info)
+                    secrets.randbelow, logger.info)
 
         if self.getNextImage() is False:
             if self._threePhotoRows == []:
@@ -1175,7 +1175,7 @@ class Display():
                 # The worker still owes us the first slot. Keep the same
                 # automatic choice while the display retries the load.
                 self._retryThreePhotoStart = (
-                    not previous_force and previous_collage['count'] < 0
+                    not previous_force and previous_collage['count'] <= 0
                     and self.collage == THREE_COLLAGE
                 )
                 self.collage = previous_collage
