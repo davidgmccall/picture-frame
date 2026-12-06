@@ -11,6 +11,9 @@ class DisplayControlsTests(unittest.TestCase):
         d = self.d
 
         d.cancelCollage = Mock()
+        d.editFrame = Mock()
+        d.photoStatus = Mock()
+        d.canvas = Mock()
         d.root = Mock()
         d.animationMenu = Mock()
         d.repeatsMenu = Mock()
@@ -214,15 +217,18 @@ class DisplayControlsTests(unittest.TestCase):
 
     def test_status_panel_layout(self):
         m, d = self.m, self.d
-        d.screen = Mock()
         d.lastBorderColor = 'red'
         d.lastTextColor = 'white'
         for side in (m.TOP, m.BOTTOM):
             with self.subTest(side=side), patch.object(m, 'Frame') as frame, patch.object(m, 'Label') as label:
                 panel, widget = d._createStatusPanel('status', side)
-                frame.assert_called_once_with(d.screen, background='black',
+                parent = d.photoStatus if side == m.BOTTOM else d.editFrame
+                frame.assert_called_once_with(parent, background='black',
                     highlightbackground='red', highlightcolor='red', highlightthickness=4)
-                panel.pack.assert_called_once_with(side=side)
+                if side == m.BOTTOM:
+                    panel.pack.assert_called_once_with(side=m.BOTTOM)
+                else:
+                    panel.place.assert_called_once_with(relx=.5, rely=0, anchor='n')
                 label.assert_called_once_with(panel, background='black', foreground='white',
                     font=('bold testament', 20), text='status')
                 widget.pack.assert_called_once_with(side=m.BOTTOM)

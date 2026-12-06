@@ -5,14 +5,34 @@ from pictureframe import gui_menus
 class MenuTests(unittest.TestCase):
     @patch('pictureframe.gui_menus.Menu')
     def test_bindings(self, menu):
-        root, main, display, reset, uptime, event = [Mock() for _ in range(6)]
-        gui_menus.populate_and_bind(root, main, display, reset, uptime, 'date', 'duration', event)
+        menu.side_effect = lambda *args, **kwargs: Mock()
+        root, main, display, reset, event = [Mock() for _ in range(5)]
+        gui_menus.populate_and_bind(root, main, display, reset, event, 'v2.2.0')
         bindings = dict(c.args for c in root.bind.call_args_list)
         for key, method in [('<space>', 'next'), ('<Delete>', 'prior'), ('<Home>', 'home'), ('<Escape>', 'quit')]:
             bindings[key](None)
             getattr(display, method).assert_called_once_with()
         root.protocol.assert_called_once_with('WM_DELETE_WINDOW', display.quit)
         self.assertEqual(len(main.add_cascade.call_args_list), 7)
+        help_menu = main.add_cascade.call_args_list[-1].kwargs['menu']
+        descriptions = [entry.kwargs for entry in help_menu.add_command.call_args_list]
+        self.assertEqual(descriptions[:2], [
+            {'label': 'Press and hold', 'accelerator': 'Toggle menus and slideshow'},
+            {'label': 'Double or triple tap', 'accelerator': 'Send photo to the selected recipient'},
+        ])
+        self.assertEqual(len(descriptions), 3)
+        about = descriptions[-1]
+        self.assertEqual((about['label'], about['accelerator']), ('About Picture Frame', 'v2.2.0'))
+        about['command']()
+        display.showAbout.assert_called_once_with()
+
+    def test_version_uses_bundled_file_and_has_a_fallback(self):
+        with patch.object(gui_menus.Path, 'read_text', return_value='2.2.0+dev\n'):
+            self.assertEqual(gui_menus.read_version(), 'v2.2.0+dev')
+        with patch.object(gui_menus.Path, 'read_text', return_value='\n'):
+            self.assertEqual(gui_menus.read_version(), 'Version unavailable')
+        with patch.object(gui_menus.Path, 'read_text', side_effect=FileNotFoundError):
+            self.assertEqual(gui_menus.read_version(), 'Version unavailable')
 
     @patch('pictureframe.gui_menus.Menu')
     def test_cached_animation_menu(self, menu):
@@ -110,9 +130,9 @@ class MenuTests(unittest.TestCase):
 
     @patch('pictureframe.gui_menus.Menu')
     def test_remaining_bindings(self, menu):
-        root, main, display, reset, uptime, event = [Mock() for _ in range(6)]
+        root, main, display, reset, event = [Mock() for _ in range(5)]
         display.menuJob = display.sendTextJob = None
-        gui_menus.populate_and_bind(root, main, display, reset, uptime, 'date', 'duration', event)
+        gui_menus.populate_and_bind(root, main, display, reset, event, 'v2.2.0')
         for call in root.bind.call_args_list:
             key, callback = call.args
             callback(Mock(y=50))

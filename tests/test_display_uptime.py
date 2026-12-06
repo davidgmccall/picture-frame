@@ -1,4 +1,4 @@
-"""Verify uptime menu updates without mutable module-level display strings."""
+"""Verify uptime in the About dialog and display-owned callbacks."""
 import unittest
 import threading
 from datetime import datetime
@@ -7,24 +7,48 @@ from test_support import load_display
 
 
 class UptimeTests(unittest.TestCase):
-    def test_uptime_refresh(self):
+    def test_about_dialog_shows_version_start_time_and_current_uptime(self):
         m = load_display()
         m.START_DATE = datetime(2026, 11, 25, 12)
+        m.APP_VERSION = 'v2.2.0'
         d = m.Display.__new__(m.Display)
-        d.webServerProcess = None
-        d.varLock = threading.RLock()
-        d.helpMenu = Mock()
-        with patch.object(m, 'datetime') as clock:
-            clock.now.return_value = datetime(2026, 11, 25, 13)
-            d.uptime()
-            d.helpMenu.entryconfigure.assert_called_once_with(
-                9, label='Started on Nov 25: ', accelerator='Up for 1:00:00')
+        d.root = Mock()
+        d.resetRestartTS = Mock()
+        with patch.object(m, 'datetime') as clock, patch.object(m, 'AboutDialog') as dialog:
+            clock.now.return_value = datetime(2026, 11, 25, 13, microsecond=123)
+            d.showAbout()
+            dialog.assert_called_once_with(
+                d.root, 'v2.2.0\n\nStarted on Nov 25, 2026 at 12:00:00 PM\nUp for 1:00:00')
+            dialog.return_value.winfo_exists.return_value = True
+            d.showAbout()
+            dialog.return_value.lift.assert_called_once()
+            dialog.assert_called_once()
+            dialog.return_value.winfo_exists.return_value = False
             clock.now.return_value = datetime(2026, 11, 25, 14)
-            d.uptime()
-            d.helpMenu.entryconfigure.assert_called_with(
-                9, label='Started on Nov 25: ', accelerator='Up for 2:00:00')
-            d.helpMenu = None
-            d.uptime()
+            d.showAbout()
+            dialog.assert_called_with(
+                d.root, 'v2.2.0\n\nStarted on Nov 25, 2026 at 12:00:00 PM\nUp for 2:00:00')
+
+    def test_inactivity_closes_about_before_resuming(self):
+        m = load_display()
+        m.WAIT_SECS = 10
+        d = m.Display.__new__(m.Display)
+        dialog = d._about_dialog = Mock()
+        d.restartTS = 0
+        d.animate = False
+        d.openImage = Mock(return_value=True)
+        d.paint = Mock()
+        d.setMenu = Mock()
+        d.setAnimation = Mock(side_effect=lambda _: dialog.destroy.assert_called_once())
+        with patch.object(m.picturesDB5, 'is_in_review', return_value=False):
+            d._resumeAfterInactivity(10)
+            dialog.destroy.assert_not_called()
+            d._resumeAfterInactivity(11)
+            d.setAnimation.assert_called_once_with(True)
+            self.assertIsNone(d._about_dialog)
+            d._about_dialog = Mock(winfo_exists=Mock(return_value=False))
+            d._resumeAfterInactivity(12)
+            dialog.destroy.assert_called_once()
 
     def test_callbacks_target_owning_display(self):
         m = load_display()

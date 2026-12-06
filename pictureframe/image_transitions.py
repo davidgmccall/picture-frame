@@ -1,15 +1,16 @@
 """Picture transition geometry and canvas rendering."""
 import secrets
 from contextlib import ExitStack, closing
-from tkinter import TclError
-from tkinter import CENTER, NW, N, NE, E, SE, S, SW, W
+from tkinter import CENTER, NW, N, NE, E, SE, S, SW, W, PhotoImage, TclError
 from PIL import Image, ImageTk
 from .image_processing import close_temporary
 
 PUSH_LEFT, PUSH_RIGHT = 17, 18
 CROSSFADE = 19
+WIPE_RIGHT, WIPE_LEFT = 20, 21
 _MAX_FADE_FRAMES = 24
-_MAX_FADE_DURATION_MS = 1000
+_MAX_WIPE_FRAMES = 60
+_MAX_SCENE_DURATION_MS = 1000
 _OUTGOING = 'transition-outgoing'
 _INCOMING = 'transition-incoming'
 _BACKDROP = 'transition-backdrop'
@@ -32,6 +33,7 @@ def retain_outgoing(display, images):
 def clear_outgoing(display):
     outgoing = vars(display).pop('_transition_outgoing', None)
     vars(display).pop('_transition_push', None)
+    vars(display).pop('_transition_wipe', None)
     vars(display).pop('_transition_fade_source', None)
     _clear_fade(display)
     if outgoing is not None:
@@ -52,10 +54,11 @@ def _clear_fade(display):
 
 
 def cancel_scene_transition(display):
-    """Let the next paint replace an interrupted push or crossfade."""
+    """Let the next paint replace an interrupted scene transition."""
     pushed = vars(display).pop('_transition_push', None) is not None
+    wiped = vars(display).pop('_transition_wipe', None) is not None
     faded = _clear_fade(display)
-    if pushed or faded:
+    if pushed or wiped or faded:
         _finish_transition(display)
 
 
@@ -111,20 +114,23 @@ def _scene(canvas, size, background, image, position):
         return scene
 
 
+def _incoming_scene(canvas, size, image):
+    width, height = size
+    return _scene(canvas, size, canvas.cget('background'), image,
+                  ((width + 1) // 2 - image.width // 2,
+                   (height + 1) // 2 - image.height // 2))
+
+
 def _start_crossfade(display, canvas, image, size, steps, view_duration):
     items, background = display._transition_outgoing
     old_bounds = canvas.bbox(items[0][0])
-    width, height = size
     frames = min(steps, _MAX_FADE_FRAMES)
-    duration = min(int(view_duration * 50), _MAX_FADE_DURATION_MS)
+    duration = min(int(view_duration * 50), _MAX_SCENE_DURATION_MS)
     display.animationDuration = max(1, duration // frames)
     with ExitStack() as cleanup:
         before = cleanup.enter_context(closing(_scene(
             canvas, size, background, display._transition_fade_source, old_bounds[:2])))
-        after = cleanup.enter_context(closing(_scene(
-            canvas, size, canvas.cget('background'), image,
-            ((width + 1) // 2 - image.width // 2,
-             (height + 1) // 2 - image.height // 2))))
+        after = cleanup.enter_context(closing(_incoming_scene(canvas, size, image)))
         display.transitionImage = _photo(before)
         display.transitionId = canvas.create_image(
             0, 0, image=display.transitionImage, anchor=NW)
@@ -146,6 +152,41 @@ def _crossfade_transition(display, canvas_size):
         with closing(Image.blend(before, after, frame / frames)) as blend:
             display.transitionImage.paste(blend)
         display._transition_fade = before, after, frame, frames
+
+
+def _start_wipe(display, canvas, image, size, steps, view_duration, from_right):
+    width, height = size
+    _, background = display._transition_outgoing
+    frames = min(steps, width, _MAX_WIPE_FRAMES)
+    display.animationDuration = max(1, min(int(view_duration * 50), _MAX_SCENE_DURATION_MS) // frames)
+    with closing(_incoming_scene(canvas, size, image)) as scene:
+        incoming = _photo(scene)
+    backdrop = canvas.create_rectangle(0, 0, width, height, fill=background,
+                                       width=0, tags=(_BACKDROP,))
+    canvas.tag_lower(backdrop)
+    display.transitionImage = PhotoImage(master=canvas, width=width, height=height)
+    display.transitionId = canvas.create_image(0, 0, image=display.transitionImage, anchor=NW)
+    display._transition_wipe = size, incoming, 0, frames, from_right
+
+
+def _wipe_transition(display, canvas_size):
+    size, incoming, frame, frames, from_right = display._transition_wipe
+    if size != canvas_size:
+        cancel_scene_transition(display)
+        return
+    width, height = size
+    previous = frame * width // frames
+    frame += 1
+    current = frame * width // frames
+    left, right = (width - current, width - previous) if from_right else (previous, current)
+    # Keep both photos fixed. Copy only the newly revealed columns into the
+    # transparent overlay, using Tk's photo-region copy on all supported Tk versions.
+    target = display.transitionImage
+    target.tk.call(str(target), 'copy', str(incoming), '-from', left, 0, right, height, '-to', left, 0)
+    if frame == frames:
+        cancel_scene_transition(display)
+    else:
+        display._transition_wipe = size, incoming, frame, frames, from_right
 
 
 def transition_geometry(kind, width, height, image_width, image_height, steps):
@@ -211,10 +252,14 @@ def _start_transition(display, canvas, image, canvas_size, image_size, steps,
     w, h = image_size
     state = vars(display)
     limit = CROSSFADE if '_transition_outgoing' in state else PUSH_LEFT
-    kind = secrets.randbelow(CROSSFADE + 1 if '_transition_fade_source' in state else limit)
+    kind = secrets.randbelow(WIPE_LEFT + 1 if '_transition_fade_source' in state else limit)
     display.animationDuration = max(1, int(view_duration * 50 / steps))
     if kind == CROSSFADE:
         _start_crossfade(display, canvas, image, canvas_size, steps, view_duration)
+        return
+    if kind in (WIPE_RIGHT, WIPE_LEFT):
+        _start_wipe(display, canvas, image, canvas_size, steps, view_duration,
+                    from_right=kind == WIPE_LEFT)
         return
     if kind in (PUSH_LEFT, PUSH_RIGHT):
         _start_push(display, canvas, image, canvas_size, steps,
@@ -285,6 +330,8 @@ def transition(self, *, steps, view_duration, log_exception):
             _push_transition(self, canvas, canvas_size, steps)
         elif '_transition_fade' in vars(self):
             _crossfade_transition(self, canvas_size)
+        elif '_transition_wipe' in vars(self):
+            _wipe_transition(self, canvas_size)
         elif self.transitionSC:
             _grow_transition(self, canvas, image, canvas_size)
         else:

@@ -16,10 +16,14 @@ Recorded Phase 8c CI verification for `1fa4313` (2026-12-06, Python 3.13): **552
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
-**Latest release:** `v2.1.0`. **Next release candidate:** `v2.2.0`. See the [changelog](CHANGELOG.md#unreleased) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
+**Latest release:** `v2.2.0`. **Next release candidate:** `v2.3.0`. See the [changelog](CHANGELOG.md#unreleased) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
 <!-- phase-15b.3-release:end -->
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
+
+Open **Help → About Picture Frame** to see the build version, start time and
+uptime. Set [VERSION](VERSION) to the release version without the leading
+`v` before tagging.
 
 ## Features
 

@@ -45,6 +45,20 @@ class DialogConstructionTests(unittest.TestCase):
         self.assertTrue(obj.oked)
         self.methods['destroy'].assert_called_once()
 
+    def test_about_uses_system_text_font_for_message_and_button(self):
+        from tkdialogs.dialogs import AboutDialog
+        with patch.object(AboutDialog, 'resizable') as resizable:
+            AboutDialog(self.parent, 'Build information')
+        resizable.assert_called_once_with(False, False)
+        self.assertEqual(self.widgets['Label'].call_args.kwargs['text'], 'Build information')
+        self.assertEqual(self.widgets['Label'].call_args.kwargs['font'], 'TkTextFont')
+        self.assertEqual(self.widgets['Button'].call_args.kwargs['text'], 'OK')
+        self.assertEqual(self.widgets['Button'].call_args.kwargs['font'], 'TkTextFont')
+        bindings = dict(item.args for item in self.methods['bind'].call_args_list)
+        for key in ('<Return>', '<Escape>'):
+            bindings[key](None)
+        self.assertEqual(self.methods['destroy'].call_count, 2)
+
     def test_confirmation_labels(self):
         from tkdialogs.dialogs import ConfirmDialog
         for text in (None, 'Continue?'):

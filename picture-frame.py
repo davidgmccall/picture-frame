@@ -43,7 +43,7 @@ from tkinter import (ACTIVE, BOTH, BOTTOM, BooleanVar, CENTER, Canvas,
                      DISABLED, Frame, HORIZONTAL, LEFT, Label, Menu,
                      PanedWindow, RIGHT, TOP, Tk, YES)
 import tkinter.font as tkFont
-from tkdialogs import ConfirmDialog, NumberDialog, TwoNumberDialog
+from tkdialogs import AboutDialog, ConfirmDialog, NumberDialog, TwoNumberDialog
 from pictureframe.display_utils import (
     sizeof_fmt, imageHash, toAmPm, ambient_brightness, clock_brightness,
 )
@@ -84,6 +84,7 @@ except ConfigurationError as exc:
     sys.exit(str(exc))
 
 START_DATE         = datetime.now()
+APP_VERSION        = gui_menus.read_version()
 
 ALLOW_COLLAGE          = settings["ALLOW_COLLAGE"]
 ALSO_STDOUT            = settings["ALSO_STDOUT"]
@@ -200,11 +201,16 @@ class Display():
         self.restartTS = time.time()
         self.writeToWebServer(f"i:start={int(self.restartTS)}\n")
 
-    def uptime(self):
-        if self.helpMenu:
-            started = "Started on " + START_DATE.strftime("%b %-d") + ": "
-            duration = "Up for " + str(datetime.now() - START_DATE)
-            self.helpMenu.entryconfigure(9, label=started, accelerator=duration)
+    def showAbout(self):
+        self.resetRestartTS()
+        dialog = getattr(self, "_about_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            return
+        started = START_DATE.strftime("%b %-d, %Y at %I:%M:%S %p")
+        uptime = str(datetime.now() - START_DATE).split(".", 1)[0]
+        self._about_dialog = AboutDialog(
+            self.root, f"{APP_VERSION}\n\nStarted on {started}\nUp for {uptime}")
 
     def __init__(self,
                  rootPassed,
@@ -271,7 +277,6 @@ class Display():
         self.animationMenu = None
         self.repeatsMenu = None
         self.imageMenu = None
-        self.helpMenu = None
         self.textMenu = None
         self.lastTextNumber = TEXT_RECIPIENTS.get(TEXT_DEFAULT_RECIPIENT)
         self.lastTextName = TEXT_DEFAULT_RECIPIENT
@@ -341,6 +346,10 @@ class Display():
                              height=self.height,
                              background="#000000")
         self.canvas.pack(side=TOP, fill=BOTH, expand=YES)
+
+        # Keep photo status badges above the canvas without taking space from it.
+        self.photoStatus = Frame(self.editFrame, background="black")
+        self.photoStatus.place(relx=.5, rely=1, anchor="s")
 
         self.canvas.update_idletasks()
 
@@ -1036,6 +1045,11 @@ class Display():
     def _resumeAfterInactivity(self, now):
         """Restore normal display operation after the inactivity timeout."""
         if self.restartTS is not None and (now-self.restartTS) > WAIT_SECS:
+            dialog = getattr(self, "_about_dialog", None)
+            if dialog is not None and dialog.winfo_exists():
+                dialog.destroy()
+            self._about_dialog = None
+
             if not self.animate and self.openImage():
                 self.paint()
                 self.setAnimation(True)
@@ -1382,18 +1396,7 @@ class Display():
             text = f"⋳ {text} ⋻"  # ₸
 
         if not self.showingDayFrame:
-            self.showingDayFrame=Frame(self.screen,
-                                       background="black",
-                                       highlightbackground=self.lastBorderColor,
-                                       highlightcolor=self.lastBorderColor,
-                                       highlightthickness=4)
-            self.showingDayFrame.pack(side=BOTTOM)
-            self.showingDayLabel = Label(self.showingDayFrame,
-                                         background="black",
-                                         foreground=self.lastTextColor,
-                                         font=("bold testament", 20),
-                                         text=text)
-            self.showingDayLabel.pack(side=LEFT)
+            self.showingDayFrame, self.showingDayLabel = self._createStatusPanel(text, BOTTOM)
         else:
             self.showingDayLabel['text'] = text
 
@@ -1789,12 +1792,16 @@ class Display():
         return gui_menus.getTextMenu(self, menu, self.resetRestartTS, TEXT_RECIPIENTS)
 
     def _createStatusPanel(self, text, side):
-        panel = Frame(self.screen,
+        parent = self.photoStatus if side == BOTTOM else self.editFrame
+        panel = Frame(parent,
                       background="black",
                       highlightbackground=self.lastBorderColor,
                       highlightcolor=self.lastBorderColor,
                       highlightthickness=4)
-        panel.pack(side=side)
+        if side == BOTTOM:
+            panel.pack(side=BOTTOM)
+        else:
+            panel.place(relx=.5, rely=0, anchor="n")
         label = Label(panel,
                       background="black",
                       foreground=self.lastTextColor,
@@ -1962,8 +1969,8 @@ def frameMain(argv=None,webServerProcess=None):
             prog.rootMenu=Menu(root,font=("bold testament", 20),postcommand=prog.resetRestartTS)
 
             prog.setMenu(False)
-            gui_menus.populate_and_bind(root, prog.rootMenu, prog, prog.resetRestartTS, prog.uptime,
-                                         "", "", printEvent)
+            gui_menus.populate_and_bind(root, prog.rootMenu, prog, prog.resetRestartTS,
+                                         printEvent, APP_VERSION)
 
             prog.setAnimation(animate)
 

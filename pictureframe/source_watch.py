@@ -21,7 +21,7 @@ from .configuration import ConfigurationError, FRAME_REQUIRED, load_config, mess
 from .web_assets import ASSET_DIRECTORIES, ASSET_SUFFIXES
 
 
-ROOT_FILES = ('picture-frame.py', 'picturesDB5.py', 'picture-frame.ini')
+ROOT_FILES = ('picture-frame.py', 'picturesDB5.py', 'picture-frame.ini', 'VERSION')
 REQUIRED_APP_MODULES = ('pictureframe/display_presentation.py', 'pictureframe/photo_metadata.py',
                         'pictureframe/photo_queries.py', 'pictureframe/photo_scanner.py',
                         'pictureframe/deployment_filesystem.py', 'pictureframe/deployment_dependencies.py',

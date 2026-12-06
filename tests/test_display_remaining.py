@@ -10,6 +10,9 @@ class DisplayRemainingTests(unittest.TestCase):
         d = self.d
         d.restartTS = 0
         d.screen = Mock()
+        d.editFrame = Mock()
+        d.photoStatus = Mock()
+        d.canvas = Mock()
         d.lastBorderColor = d.lastTextColor = 'white'
 
     def test_labels(self):
@@ -30,9 +33,12 @@ class DisplayRemainingTests(unittest.TestCase):
         d.textLabel = Mock()
         text_frame = d.textFrame
         d.isShowingThisDay = Mock(return_value=True)
-        with patch.object(m, 'Frame'), patch.object(m, 'Label') as label:
+        with patch.object(m, 'Frame') as frame, patch.object(m, 'Label') as label:
             label.return_value = MagicMock()
             d.addShowingDayYear(dict(year=2020, month=2, day=3))
+            frame.assert_called_once_with(d.photoStatus, background='black',
+                highlightbackground='white', highlightcolor='white', highlightthickness=4)
+            frame.return_value.pack.assert_called_once_with(side=m.BOTTOM)
             self.assertEqual(label.call_args.kwargs['text'], '⋳ 2020/02/03 ⋻')
             text_frame.destroy.assert_called_once()
             self.assertIsNone(d.textLabel)

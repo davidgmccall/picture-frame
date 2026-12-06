@@ -6,7 +6,33 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.2.0.
+Candidate for v2.3.0.
+
+### Added
+
+- Add left-to-right and right-to-left wipes to the slideshow rotation for
+  single-photo changes. Both photos stay in place while the incoming photo and
+  its background are revealed. A manual step interrupts the wipe.
+- Show the bundled build version, start time and uptime in **Help → About
+  Picture Frame**. About closes when the inactivity timer resumes the slideshow.
+
+### Fixed
+
+- Keep the photo date in a compact badge over the image so opening the menus
+  and resuming playback do not cover the date or add a full-width black strip.
+- Update the Help entries to describe press-and-hold and double- or triple-tap
+  behavior.
+
+### Verification
+
+- 564 application tests passed with 100% statement and branch coverage.
+- In eight real-Tk virtual-display runs per case on the RasPad Pi 4 at
+  1280×800, the wipes took 0.39–0.49 seconds of median rendering work and
+  peaked at about 80–86 MiB of app RSS.
+- The RasPad physical-screen trial confirmed both wipe directions, the photo
+  date without the black strip, and About closing when playback resumes.
+
+## [2.2.0] - 2026-12-06
 
 ### Added
 
@@ -152,7 +178,8 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.1.0...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.2.0...main
+[2.2.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.2.0
 [2.1.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.1.0
 [2.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.0.0
 [1.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v1.0.0

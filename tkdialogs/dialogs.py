@@ -91,6 +91,23 @@ class Dialog(Toplevel):
     def apply(self):
         self.oked = True
 
+class AboutDialog(Toplevel):
+    """Show build information without blocking the slideshow event loop."""
+
+    def __init__(self, parent, text):
+        super().__init__(parent)
+        self.transient(parent)
+        self.title("About Picture Frame")
+        self.resizable(False, False)
+        Label(self, text=text, font="TkTextFont", justify=LEFT).pack(padx=16, pady=12)
+        button = Button(self, text="OK", font="TkTextFont", width=8, default=ACTIVE,
+                        command=self.destroy)
+        button.pack(pady=(0, 12))
+        self.bind("<Return>", lambda event: self.destroy())
+        self.bind("<Escape>", lambda event: self.destroy())
+        button.focus_set()
+
+
 class ConfirmDialog(Dialog):
     def __init__(self,parent,title=None,text=None, *, on_error=None):
         super().__init__(parent,title,text,on_error=on_error)

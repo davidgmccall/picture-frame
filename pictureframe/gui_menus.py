@@ -1,6 +1,17 @@
 """Tkinter menu construction and input bindings."""
 import json
+from pathlib import Path
 from tkinter import Menu, StringVar, BooleanVar
+
+
+def read_version():
+    """Read the build version from the source tree, including installs without Git."""
+    try:
+        version = (Path(__file__).resolve().parent.parent / 'VERSION').read_text(
+            encoding='ascii').strip()
+    except (OSError, UnicodeError):
+        version = ''
+    return f'v{version}' if version else 'Version unavailable'
 
 
 def getAnimationMenu(self, menu, resetRestartTS):
@@ -183,7 +194,7 @@ def rootMousePressed(event, display, resetRestartTS):
 
 
 
-def populate_and_bind(root, rootMenu, prog, resetRestartTS, uptime, START_DATE_STR, START_DATE_DUR, printEvent):
+def populate_and_bind(root, rootMenu, prog, resetRestartTS, printEvent, version):
     root.bind("<ButtonRelease>", lambda e:rootMouseReleased(e,prog))
     root.bind("<ButtonPress>", lambda e:rootMousePressed(e,prog,resetRestartTS))
     root.bind("<Double-1>", lambda e:rootMouseDouble(e,prog))
@@ -221,13 +232,13 @@ def populate_and_bind(root, rootMenu, prog, resetRestartTS, uptime, START_DATE_S
 
     rootMenu.add_cascade(label="Send Text", menu=prog.getTextMenu(rootMenu))
 
-    helpmenu=Menu(rootMenu,font=("bold testament", 20),postcommand=uptime)
-    prog.helpMenu=helpmenu
+    helpmenu=Menu(rootMenu,font=("bold testament", 20),postcommand=resetRestartTS)
     rootMenu.add_cascade(label="Help",menu=helpmenu)
-    helpmenu.add_command(label="Single tap:", accelerator="Show Menus")
-    helpmenu.add_command(label="Double tap:", accelerator="Hide Menus")
-    helpmenu.add_command(label="Triple tap:", accelerator="Send Text")
-    helpmenu.add_command(label=START_DATE_STR, accelerator=START_DATE_DUR)
+    helpmenu.add_command(label="Press and hold", accelerator="Toggle menus and slideshow")
+    helpmenu.add_command(label="Double or triple tap", accelerator="Send photo to the selected recipient")
+    helpmenu.add_separator()
+    helpmenu.add_command(label="About Picture Frame", accelerator=version,
+                         command=prog.showAbout)
 
     root.bind("<space>",     lambda _ : prog.next())
     root.bind("f",           lambda _ : prog.next())

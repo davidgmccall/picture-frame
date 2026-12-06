@@ -149,7 +149,7 @@ class AnimationTests(unittest.TestCase):
                 photo.return_value.paste.side_effect = lambda frame: frames.append(
                     (frame.getpixel((0, 0)), frame.getpixel((50, 40))))
                 animation.transition(d, steps=2, view_duration=30, log_exception=self.log)
-                choose.assert_called_once_with(20)
+                choose.assert_called_once_with(22)
                 self.assertEqual(d.animationDuration, 500)
                 start, end, _, _ = d._transition_fade
                 self.assertEqual(start.getpixel((0, 0)), (0, 0, 255))
@@ -191,6 +191,46 @@ class AnimationTests(unittest.TestCase):
             for image in (start, end):
                 with self.assertRaises(ValueError):
                     image.getpixel((0, 0))
+        self.log.assert_not_called()
+
+    def test_wipe_copies_adjacent_strips_in_both_directions(self):
+        d = self.display
+        canvas = d.canvas
+        canvas.winfo_width.return_value = 101
+        canvas.winfo_rgb.return_value = (65535, 0, 0)
+        canvas.cget.return_value = 'red'
+        canvas.create_image.return_value = 12
+        source = d.currentResizedImage()
+        for kind, edges in ((animation.WIPE_RIGHT, ((0, 33), (33, 67), (67, 101))),
+                            (animation.WIPE_LEFT, ((68, 101), (34, 68), (0, 34)))):
+            with self.subTest(kind=kind):
+                animation.retain_outgoing(d, [
+                    {'canvasID': 2, 'canvas': object(), 'canvasSource': source},
+                ])
+                with patch.object(animation.secrets, 'randbelow', return_value=kind), \
+                     patch.object(animation.ImageTk, 'PhotoImage', return_value='incoming'), \
+                     patch.object(animation, 'PhotoImage') as overlay:
+                    for _ in range(4):
+                        animation.transition(d, steps=3, view_duration=30, log_exception=self.log)
+                    overlay.assert_called_once_with(master=canvas, width=101, height=80)
+                    photo = overlay.return_value
+                    self.assertEqual(photo.tk.call.call_args_list, [
+                        call(str(photo), 'copy', 'incoming', '-from', lo, 0, hi, 80, '-to', lo, 0)
+                        for lo, hi in edges
+                    ])
+                self.assertEqual((d.transitionId, d.idToDelete), (0, 12))
+                self.assertEqual(d.animationDuration, 333)
+                self.assertNotIn('_transition_wipe', vars(d))
+                animation.clear_outgoing(d)
+        self.log.assert_not_called()
+
+    def test_wipe_resize_interrupts_without_copying_another_strip(self):
+        d = self.display
+        d.transitionId = 12
+        d._transition_wipe = (101, 80), 'incoming', 1, 3, False
+        self.run_transition()
+        self.assertEqual((d.transitionId, d.idToDelete), (0, 12))
+        self.assertNotIn('_transition_wipe', vars(d))
         self.log.assert_not_called()
 
     @patch('pictureframe.image_transitions.ImageTk.PhotoImage')
