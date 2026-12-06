@@ -1,4 +1,5 @@
 """Canvas rendering and label presentation with caller-owned widget/image state."""
+from contextlib import closing
 from math import prod
 from tkinter import CENTER, NE, NW, SE, SW
 from .image_processing import fit_size
@@ -16,7 +17,7 @@ def _split_side_by_side(sizes, width, height):
 
 
 def _split_geometry(x, y, images):
-    # Use the actual canvas, not the overscan used for the slideshow's slow zoom.
+    # Choose the layout and cell centers using the visible canvas.
     width, height = int(2 * x), int(2 * y)
     sizes = [info['original'].size for info in images[-2:]]
     if _split_side_by_side(sizes, width, height):
@@ -38,6 +39,9 @@ def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
     split = collage['count'] >= 0 and collage['numImages'] == 2
     if split:
         cell_width, cell_height, centers = _split_geometry(x, y, images)
+        # Use the slideshow's paint progress, with room to grow inside each cell.
+        growth = max(0, w - 2 * x) / max(1, 2 * min(x, y))
+        split_scale = 0.9 + growth
     for i in range(-1,lastIndex,-1):
         if abs(i) > len(images):
             continue
@@ -47,7 +51,7 @@ def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
         elif split:
             slot = collage['count'] - i - 1
             xx, yy = centers[slot]
-            noErrors = resize(cell_width, cell_height, i)
+            noErrors = resize(cell_width * split_scale, cell_height * split_scale, i)
         else:  # Active slots belong to the four- or five-image layout.
             scale = collage['scale']
             noErrors=resize(w*scale,h*scale,i)
@@ -62,7 +66,10 @@ def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
                 )[slot]
         if noErrors:
             try:
-                publish(i, xx, yy, anchor)
+                if split:
+                    publish(i, xx, yy, anchor, clip=(cell_width, cell_height))
+                else:
+                    publish(i, xx, yy, anchor)
             except Exception as e:
                 report_exception(e, f"createCanvasImages: currentImages[{i}] of #{len(images)}")
                 break
@@ -71,13 +78,18 @@ def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
             break
 
 
-def publish_canvas_image(canvas, info, x, y, anchor, photo_factory):
+def publish_canvas_image(canvas, info, x, y, anchor, photo_factory, *, clip=None):
     """Reuse a Tk image while its resized source is unchanged."""
     source = info["resized"]
     item = info.get("canvasID")
-    reuse = item is not None and info.get("canvasSource") is source
+    reuse = item is not None and info.get("canvasSource") is source and info.get("canvasClip") == clip
     if reuse:
         photo = info["canvas"]
+    elif clip is not None and (source.width > clip[0] or source.height > clip[1]):
+        width, height = min(source.width, clip[0]), min(source.height, clip[1])
+        left, top = source.width // 2 - width // 2, source.height // 2 - height // 2
+        with closing(source.crop((left, top, left + width, top + height))) as visible:
+            photo = photo_factory(visible)
     else:
         photo = photo_factory(source)
     if item is None:
@@ -92,6 +104,7 @@ def publish_canvas_image(canvas, info, x, y, anchor, photo_factory):
     info["canvas"] = photo
     info["canvasSource"] = source
     info["canvasAnchor"] = anchor
+    info["canvasClip"] = clip
 
 
 def set_label_text(label, text):

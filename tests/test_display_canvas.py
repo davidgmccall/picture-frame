@@ -3,6 +3,7 @@ import unittest
 import time
 from tkinter import CENTER, NE, NW, SE, SW
 from unittest.mock import Mock, patch, call
+from PIL import Image
 from test_support import make_display
 
 
@@ -64,14 +65,52 @@ class CanvasTests(unittest.TestCase):
                 d.currentImages = [{'original': Mock(size=size)} for size in sizes]
                 d._updateCanvasImage = Mock()
                 d.setImage.reset_mock()
-                d.createCanvasImages(50, 40, 110, 90)
+                d.createCanvasImages(50, 40, 108, 88)
                 self.assertEqual(d._updateCanvasImage.call_args_list, [
-                    call(-1, *second, CENTER), call(-2, *first, CENTER),
+                    call(-1, *second, CENTER, clip=cell_size),
+                    call(-2, *first, CENTER, clip=cell_size),
                 ])
                 self.assertEqual(d.setImage.call_args_list, [
                     call(*cell_size, -1), call(*cell_size, -2),
                 ])
         m.logException.assert_not_called()
+
+    def test_two_photo_split_grows_both_photos_past_cell_bounds(self):
+        d = self.d
+        d.collage = dict(count=0, numImages=2, scale=.5)
+        d.currentImages = [{'original': Mock(size=(30, 60))} for _ in range(2)]
+        d._updateCanvasImage = Mock()
+        for growth, (width, height) in ((-2, (45, 72)), (4, (47.5, 76)), (16, (55, 88))):
+            with self.subTest(growth=growth):
+                d.setImage.reset_mock()
+                d._updateCanvasImage.reset_mock()
+                d.createCanvasImages(50, 40, 100 + growth, 80 + growth)
+                for request, index in zip(d.setImage.call_args_list, (-1, -2), strict=True):
+                    resized_width, resized_height, slot = request.args
+                    self.assertAlmostEqual(resized_width, width)
+                    self.assertAlmostEqual(resized_height, height)
+                    self.assertEqual(slot, index)
+                self.assertEqual(d._updateCanvasImage.call_args_list, [
+                    call(-1, 75, 40, CENTER, clip=(50, 80)),
+                    call(-2, 25, 40, CENTER, clip=(50, 80)),
+                ])
+
+    def test_split_photo_clipping_centers_pixels_and_reuses_matching_bounds(self):
+        d, m = self.d, self.m
+        for size, clip, expected, offset in (
+            ((12, 8), (8, 8), (8, 8), (2, 0)),
+            ((8, 12), (8, 8), (8, 8), (0, 2)),
+            ((8, 8), (12, 12), (8, 8), (0, 0)),
+        ):
+            with self.subTest(size=size, clip=clip), Image.new('RGB', size) as source:
+                source.putpixel(offset, (255, 0, 0))
+                d.currentImages = [{'resized': source}]
+                with patch.object(m.ImageTk, 'PhotoImage',
+                                  side_effect=lambda image: (image.size, image.getpixel((0, 0)))) as factory:
+                    d._updateCanvasImage(-1, 50, 40, CENTER, clip=clip)
+                    d._updateCanvasImage(-1, 50, 40, CENTER, clip=clip)
+                    self.assertEqual(d.currentImages[-1]['canvas'], (expected, (255, 0, 0)))
+                    factory.assert_called_once()
 
     def test_single_and_failures(self):
         d,m = self.d,self.m

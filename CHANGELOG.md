@@ -6,7 +6,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.4.0.
+Candidate for v2.4.1.
+
+### Changed
+
+- Both photos in a two-photo split now slowly zoom in place. They keep
+  growing after they meet, with excess clipped at the center seam and canvas
+  edges so the two photos cannot overlap.
+
+### Verification
+
+- Local real Tk checks covered portrait pairs, landscape pairs, and both
+  mixed-pair arrangements. The RasPad physical-screen trial passed.
+
+## [2.4.0] - 2026-12-06
 
 ### Added
 
@@ -211,7 +224,9 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.3.0...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.4.0...main
+[2.4.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.4.0
+[2.3.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.3.1
 [2.3.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.3.0
 [2.2.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.2.0
 [2.1.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.1.0

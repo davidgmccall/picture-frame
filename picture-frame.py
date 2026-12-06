@@ -581,9 +581,9 @@ class Display():
         except Exception as e:
             logException(e)
 
-    def _updateCanvasImage(self, i, xx, yy, anchor):
+    def _updateCanvasImage(self, i, xx, yy, anchor, *, clip=None):
         display_presentation.publish_canvas_image(
-            self.canvas, self.currentImages[i], xx, yy, anchor, ImageTk.PhotoImage)
+            self.canvas, self.currentImages[i], xx, yy, anchor, ImageTk.PhotoImage, clip=clip)
 
     def addCurrentImage(self,image):
         image_transitions.clear_prepared(self)
