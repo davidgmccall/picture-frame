@@ -6,7 +6,21 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.3.0.
+Candidate for v2.3.1.
+
+### Changed
+
+- Use the Help menu's 20-point font for the About text and OK button. Size
+  the button to its label, show the build number as `Version: v2.3.1`, and
+  use the window title alone for About Picture Frame.
+
+### Verification
+
+- Verified the font, Version label, and single body label in real Tk.
+- The RasPad physical-screen trial confirmed the revised dialog was readable
+  and looked good on the device.
+
+## [2.3.0] - 2026-12-06
 
 ### Added
 
@@ -178,7 +192,8 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.2.0...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.3.0...main
+[2.3.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.3.0
 [2.2.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.2.0
 [2.1.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.1.0
 [2.0.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.0.0

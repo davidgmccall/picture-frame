@@ -209,8 +209,10 @@ class Display():
             return
         started = START_DATE.strftime("%b %-d, %Y at %I:%M:%S %p")
         uptime = str(datetime.now() - START_DATE).split(".", 1)[0]
+        version = APP_VERSION.removeprefix("Version ")
         self._about_dialog = AboutDialog(
-            self.root, f"{APP_VERSION}\n\nStarted on {started}\nUp for {uptime}")
+            self.root, f"Version: {version}\n\nStarted on {started}\nUp for {uptime}",
+            font=gui_menus.HELP_MENU_FONT)
 
     def __init__(self,
                  rootPassed,

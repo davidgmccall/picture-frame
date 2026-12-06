@@ -94,13 +94,13 @@ class Dialog(Toplevel):
 class AboutDialog(Toplevel):
     """Show build information without blocking the slideshow event loop."""
 
-    def __init__(self, parent, text):
+    def __init__(self, parent, text, *, font):
         super().__init__(parent)
         self.transient(parent)
         self.title("About Picture Frame")
         self.resizable(False, False)
-        Label(self, text=text, font="TkTextFont", justify=LEFT).pack(padx=16, pady=12)
-        button = Button(self, text="OK", font="TkTextFont", width=8, default=ACTIVE,
+        Label(self, text=text, font=font, justify=LEFT).pack(padx=16, pady=12)
+        button = Button(self, text="OK", font=font, padx=12, pady=4, default=ACTIVE,
                         command=self.destroy)
         button.pack(pady=(0, 12))
         self.bind("<Return>", lambda event: self.destroy())

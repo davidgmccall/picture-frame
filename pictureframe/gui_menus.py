@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from tkinter import Menu, StringVar, BooleanVar
 
+HELP_MENU_FONT = ("bold testament", 20)
+
 
 def read_version():
     """Read the build version from the source tree, including installs without Git."""
@@ -232,7 +234,7 @@ def populate_and_bind(root, rootMenu, prog, resetRestartTS, printEvent, version)
 
     rootMenu.add_cascade(label="Send Text", menu=prog.getTextMenu(rootMenu))
 
-    helpmenu=Menu(rootMenu,font=("bold testament", 20),postcommand=resetRestartTS)
+    helpmenu=Menu(rootMenu,font=HELP_MENU_FONT,postcommand=resetRestartTS)
     rootMenu.add_cascade(label="Help",menu=helpmenu)
     helpmenu.add_command(label="Press and hold", accelerator="Toggle menus and slideshow")
     helpmenu.add_command(label="Double or triple tap", accelerator="Send photo to the selected recipient")

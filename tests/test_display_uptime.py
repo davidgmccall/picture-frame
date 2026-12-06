@@ -18,7 +18,8 @@ class UptimeTests(unittest.TestCase):
             clock.now.return_value = datetime(2026, 11, 25, 13, microsecond=123)
             d.showAbout()
             dialog.assert_called_once_with(
-                d.root, 'v2.2.0\n\nStarted on Nov 25, 2026 at 12:00:00 PM\nUp for 1:00:00')
+                d.root, 'Version: v2.2.0\n\nStarted on Nov 25, 2026 at 12:00:00 PM\nUp for 1:00:00',
+                font=m.gui_menus.HELP_MENU_FONT)
             dialog.return_value.winfo_exists.return_value = True
             d.showAbout()
             dialog.return_value.lift.assert_called_once()
@@ -27,7 +28,8 @@ class UptimeTests(unittest.TestCase):
             clock.now.return_value = datetime(2026, 11, 25, 14)
             d.showAbout()
             dialog.assert_called_with(
-                d.root, 'v2.2.0\n\nStarted on Nov 25, 2026 at 12:00:00 PM\nUp for 2:00:00')
+                d.root, 'Version: v2.2.0\n\nStarted on Nov 25, 2026 at 12:00:00 PM\nUp for 2:00:00',
+                font=m.gui_menus.HELP_MENU_FONT)
 
     def test_inactivity_closes_about_before_resuming(self):
         m = load_display()

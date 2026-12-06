@@ -45,15 +45,16 @@ class DialogConstructionTests(unittest.TestCase):
         self.assertTrue(obj.oked)
         self.methods['destroy'].assert_called_once()
 
-    def test_about_uses_system_text_font_for_message_and_button(self):
+    def test_about_uses_menu_font_for_message_and_button(self):
         from tkdialogs.dialogs import AboutDialog
         with patch.object(AboutDialog, 'resizable') as resizable:
-            AboutDialog(self.parent, 'Build information')
+            AboutDialog(self.parent, 'Build information', font=('Example', 20))
         resizable.assert_called_once_with(False, False)
-        self.assertEqual(self.widgets['Label'].call_args.kwargs['text'], 'Build information')
-        self.assertEqual(self.widgets['Label'].call_args.kwargs['font'], 'TkTextFont')
+        labels = [call.kwargs for call in self.widgets['Label'].call_args_list]
+        self.assertEqual([label['text'] for label in labels], ['Build information'])
+        self.assertEqual([label['font'] for label in labels], [('Example', 20)])
         self.assertEqual(self.widgets['Button'].call_args.kwargs['text'], 'OK')
-        self.assertEqual(self.widgets['Button'].call_args.kwargs['font'], 'TkTextFont')
+        self.assertEqual(self.widgets['Button'].call_args.kwargs['font'], ('Example', 20))
         bindings = dict(item.args for item in self.methods['bind'].call_args_list)
         for key in ('<Return>', '<Escape>'):
             bindings[key](None)
