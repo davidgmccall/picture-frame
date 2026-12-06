@@ -1474,9 +1474,9 @@ class Display():
         else:
             self.photoStatus.place_forget()
 
-    def addShowingDayYear(self,ymdc):
+    def addShowingDayYear(self, ymdc, anniversary):
         self.currentImages[-1]["dateText"] = display_presentation.photo_date_text(
-            ymdc, self.isShowingThisDay())
+            ymdc, anniversary, datetime.now().date())
 
         if self.textFrame:
             self.textFrame.destroy()
@@ -1589,7 +1589,7 @@ class Display():
                 self._publishPreparedWebPicture(webImage, imageData, web_resources)
         return True
 
-    def _updatePicturePresentation(self, imageData, filename):
+    def _updatePicturePresentation(self, imageData, filename, anniversary):
         """Refresh nonessential presentation state after accepting the image."""
         if COLOR_BACKGROUND:
             try:
@@ -1599,7 +1599,7 @@ class Display():
 
         self.viewStartTS=time.time()
         try:
-            self.addShowingDayYear(imageData)
+            self.addShowingDayYear(imageData, anniversary)
         except Exception as e:
             logException(e, filename)
 
@@ -1618,9 +1618,10 @@ class Display():
             signature = self._availableImageSignature(filename, imageData["path"])
             if signature is None:
                 return False
+            anniversary = self.isShowingThisDay()
             if not self._loadPictureForDisplay(imageData, filename, signature):
                 return False
-            self._updatePicturePresentation(imageData, filename)
+            self._updatePicturePresentation(imageData, filename, anniversary)
             return True
         except Exception as e:
             logException(e,filename)

@@ -6,7 +6,21 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.5.2.
+Candidate for v2.5.3.
+
+### Changed
+
+- Label exact anniversary photos **On this day** and nearby anniversary
+  photos **Around this day**. Regular photos show the date alone.
+- Preserve each photo's anniversary flag while it loads, and wrap the
+  label onto two lines when a collage panel is too narrow.
+
+### Verification
+
+- Local Tk previews checked both labels in single photos and collages.
+  The RasPad physical-screen trial confirmed the labels looked good.
+
+## [2.5.2] - 2026-12-06
 
 ### Changed
 
@@ -283,7 +297,8 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.5.1...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.5.2...main
+[2.5.2]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.2
 [2.5.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.1
 [2.5.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.0
 [2.4.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.4.1

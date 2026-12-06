@@ -33,13 +33,17 @@ class DisplayRemainingTests(unittest.TestCase):
         d.textLabel = Mock()
         text_frame = d.textFrame
         d.isShowingThisDay = Mock(return_value=True)
-        d.addShowingDayYear(dict(year=2020, month=2, day=3))
-        self.assertEqual(d.currentImages[-1]['dateText'], '⋳ 2020/02/03 ⋻')
+        with patch.object(m, 'datetime', wraps=m.datetime) as clock:
+            clock.now.return_value = m.datetime(2026, 2, 3)
+            d.addShowingDayYear(dict(year=2020, month=2, day=3), True)
+            self.assertEqual(d.currentImages[-1]['dateText'], 'On this day · 2020/02/03')
+            d.addShowingDayYear(dict(year=2020, month=2, day=2), True)
+            self.assertEqual(d.currentImages[-1]['dateText'], 'Around this day · 2020/02/02')
         text_frame.destroy.assert_called_once()
         self.assertIsNone(d.textLabel)
         self.assertIsNone(d.textFrame)
         d.isShowingThisDay.return_value = False
-        d.addShowingDayYear(dict(year=2021, month=4, day=5))
+        d.addShowingDayYear(dict(year=2021, month=4, day=5), False)
         self.assertEqual(d.currentImages[-1]['dateText'], '2021/04/05')
 
     def test_people(self):

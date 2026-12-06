@@ -125,17 +125,22 @@ def publish_canvas_image(canvas, info, x, y, anchor, photo_factory, *, clip=None
     info["canvasClip"] = clip
 
 
-def photo_date_text(row, anniversary):
+def photo_date_text(row, anniversary, today):
     """Format the catalog date shared by single-photo and collage badges."""
     try:
         taken = date(row["year"], row["month"], row["day"])
     except (TypeError, ValueError):
         return ""
     text = taken.isoformat().replace("-", "/")
-    return f"⋳ {text} ⋻" if anniversary else text
+    if not anniversary:
+        return text
+    exact = (taken.month, taken.day) == (today.month, today.day)
+    label = "On this day" if exact else "Around this day"
+    return f"{label} · {text}"
 
 
 def remove_photo_date_badge(canvas, info):
+    info.pop("dateBadgeWrapped", None)
     items = info.pop("dateBadge", None)
     if items is not None:
         canvas.delete(*items)
@@ -182,6 +187,12 @@ def place_photo_date_badge(canvas, info, text):
     canvas.coords(label, text_x, text_y)
     canvas.coords(shadow, text_x + offset, text_y + offset)
     x1, y1, x2, y2 = canvas.bbox(label)
+    if " · " in text and not info.get("dateBadgeWrapped") and (x1 < left or x2 + offset > right):
+        justify = "center" if centered else "right" if to_right else "left"
+        for item in (shadow, label):
+            canvas.itemconfigure(item, text=text.replace(" · ", "\n", 1), justify=justify)
+        x1, y1, x2, y2 = canvas.bbox(label)
+        info["dateBadgeWrapped"] = True
     if x1 < left or x2 + offset > right or y1 < top or y2 + offset > bottom:
         canvas.itemconfigure(label, state="hidden")
         canvas.itemconfigure(shadow, state="hidden")

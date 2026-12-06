@@ -177,6 +177,20 @@ class CanvasTests(unittest.TestCase):
         self.assertEqual(info['dateColors'], ('#fafafa', '#161616'))
         self.assertEqual(anchors, ['s', 's', 's', 's'])
 
+    def test_anniversary_label_wraps_into_two_lines_on_a_narrow_photo(self):
+        canvas = self.d.canvas
+        canvas.winfo_width.return_value = 300
+        canvas.winfo_height.return_value = 200
+        canvas.coords.return_value = [150, 100]
+        canvas.create_text.side_effect = (4, 5)
+        image = Image.new("RGB", (175, 150), "black")
+        self.addCleanup(image.close)
+        info = dict(canvasID=3, canvasAnchor=CENTER, resized=image)
+        canvas.bbox.side_effect = [(63, 25, 238, 175), (24, 148, 276, 167), (83, 125, 217, 167)]
+        display_presentation.place_photo_date_badge(canvas, info, 'Around this day · 2022/12/04')
+        canvas.itemconfigure.assert_any_call(5, text='Around this day\n2022/12/04', justify='center')
+        self.assertTrue(info['dateBadgeWrapped'])
+
     def test_canvas_publication_places_the_date_for_single_and_collage_photos(self):
         d = self.d
         d.collage = dict(count=0, numImages=2)
@@ -204,10 +218,10 @@ class CanvasTests(unittest.TestCase):
         d.currentImages = [dict(dateText='2020/02/03'), {}]
         d.isShowingThisDay = Mock(return_value=False)
         d.textFrame = None
-        d.addShowingDayYear(dict(year=2024, month=2, day=29))
+        d.addShowingDayYear(dict(year=2024, month=2, day=29), False)
         self.assertEqual([photo['dateText'] for photo in d.currentImages],
                          ['2020/02/03', '2024/02/29'])
-        d.addShowingDayYear(dict(year=None, month=None, day=None))
+        d.addShowingDayYear(dict(year=None, month=None, day=None), False)
         self.assertEqual(d.currentImages[-1]['dateText'], '')
 
     def test_single_and_failures(self):

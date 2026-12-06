@@ -493,6 +493,20 @@ class DisplayNavigationTests(unittest.TestCase):
         self.assertFalse(d.currentImageData['show'])
         m.picturesDB5.update_show.assert_called_once_with('frame.db',1,False)
 
+    def test_loading_a_photo_preserves_its_anniversary_flag_for_the_badge(self):
+        m, d = self.m, self.d
+        m.LOCAL_DIR = "/photos"
+        d.showingThisDay = True
+        d._availableImageSignature = Mock(return_value=object())
+
+        def accept(*_args):
+            d.showingThisDay = False
+            return True
+
+        d._loadPictureForDisplay = Mock(side_effect=accept)
+        self.assertTrue(d.openImage())
+        d.addShowingDayYear.assert_called_once_with(d.currentImageData, True)
+
     def test_navigation(self):
         m, d = self.m, self.d
         d.showCurrentImage = Mock()
