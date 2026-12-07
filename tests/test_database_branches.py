@@ -17,6 +17,16 @@ class DatabaseBranchTests(unittest.TestCase):
         self.photos.mkdir()
         self.config = dict(ALSO_STDOUT=False, DB_LOG_FILE=str(self.root/'absent'/'db.log'), DB_LOAD_OLD_JSON=False, DEBUG=False, EXCLUDE_FILE='', FRAME_DB=str(self.root/'pictures.db'), FRAME_FILE='', IMPORT_DIR=None, LOCAL_DIR=str(self.photos)+'/', STARTEND=False, SCAN_EXTS=['.jpg'], TRACE=False)
 
+    def test_scheduled_text_scan_uses_configured_engine(self):
+        db = self.db
+        self.config.update(FLAG_TEXT_ONLY=True, TEXT_SCAN_LIMIT=3, TEXT_OCR_EXECUTABLE="/private/tesseract")
+        with patch.object(db, "flag_text_only_batch", side_effect=[{"keep": 1}, OSError("OCR unavailable")]) as flag:
+            self.assertEqual(self.scan(lambda _: {}), 0)
+            self.assertEqual(self.scan(lambda _: {}), 0)
+        self.assertEqual(flag.call_count, 2)
+        flag.assert_called_with(self.config["FRAME_DB"], self.config["LOCAL_DIR"], 3, "eng",
+                                executable="/private/tesseract")
+
     def scan(self, metadata):
         db = self.db
         with patch.object(db, 'load_config', return_value={db.HOSTNAME:self.config}), patch.object(db, 'file_to_dict', side_effect=metadata), patch.object(db.signal, 'signal'), patch('builtins.print'):

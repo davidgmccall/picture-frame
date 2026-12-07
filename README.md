@@ -16,7 +16,7 @@ Recorded Phase 8c CI verification for `1fa4313` (2026-12-06, Python 3.13): **552
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
-**Latest release:** `v2.6.0`. **Next release candidate:** `v2.6.1`. See the [changelog](CHANGELOG.md#unreleased) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
+**Latest release:** `v2.7.0`. See the [changelog](CHANGELOG.md#270---2026-12-06) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
 <!-- phase-15b.3-release:end -->
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
@@ -137,6 +137,29 @@ python picturesDB5.py
 ```
 
 Run the scanner only against an available photo library: it removes catalog entries for missing files. Back up an existing database before scanning or importing. The portable `start-picture-frame.bash` launcher runs in the foreground, works from any working directory, and forwards application arguments unchanged. It uses `python3` from PATH by default; override it with `PYTHON=/absolute/path/to/python ./start-picture-frame.bash --nopushover`. Activate your virtual environment first if applicable. Local deployment wrappers such as `picture-frame.bash` are not distributed.
+
+## Review text-only photos
+
+With Tesseract and the desired language data installed on the scanner host,
+run a read-only sample review:
+
+```bash
+python picturesDB5.py --review-text --limit 72 > text-review.json
+```
+
+The sample includes PNGs and other formats from photos eligible for display.
+The report flags candidates using recognized text and image contrast. It
+records file paths and summary measurements without retaining OCR
+transcripts or changing slideshow visibility.
+
+To populate catalog flags gradually, set `FLAG_TEXT_ONLY = True` in
+`picturesDB5.ini` on the scanner host. The periodic scan checks up to
+`TEXT_SCAN_LIMIT` eligible new or changed photos per run (48 by default)
+using `TEXT_SCAN_LANGUAGE` (default `eng`). If the scheduled scanner cannot
+find Tesseract on its PATH, set `TEXT_OCR_EXECUTABLE` to its absolute path. Set `SKIP_TEXT_ONLY = True` in a
+frame's `picture-frame.ini` to skip flagged photos in its automatic slideshow,
+anniversary picks, and collages. Manual **Do Not Show** choices are stored
+separately, and a missing or stale scan result leaves a photo eligible.
 
 ## Automatic source restart
 

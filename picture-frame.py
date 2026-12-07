@@ -2044,6 +2044,7 @@ def frameMain(argv=None,webServerProcess=None):
         logger = UnbufferedLogger(LOG_FILE,DEBUG,TRACE,ALSO_STDOUT,STARTEND,LOG_CLEAR_ON_START)
         picturesDB5.logger     = logger
         picturesDB5.IMPORT_DIR = IMPORT_DIR
+        picturesDB5.SKIP_TEXT_ONLY = bool(settings.get("SKIP_TEXT_ONLY", False))
 
         try:
             _log_frame_startup(webServerProcess)

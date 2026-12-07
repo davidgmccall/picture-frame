@@ -14,22 +14,30 @@ def bind_people(query, params, people):
     return query.replace("{people}", clause), tuple(params) + people
 
 
-def eligible_pictures(params, people, *, anniversary=False):
+_TEXT_EXCLUSION = (
+    "and NOT (text_only IS 1 AND text_scan_stamp IS NOT NULL "
+    "AND text_scan_stamp IS dimensions_file_stamp) "
+)
+
+
+def eligible_pictures(params, people, *, anniversary=False, skip_text_only=False):
     """Build the ordered eligibility query with optional anniversary filtering."""
     date_filter = "and month == ? and day == ?" if anniversary else ""
+    text_filter = _TEXT_EXCLUSION if skip_text_only else ""
     return bind_people(
         # The date filter is selected from two fixed SQL fragments.
         f"select * from pictures where show = 1 "  # nosec B608
         f"and ( lastShownTS < ? or lastShownTS is NULL ) {date_filter} "
-        "{people} order by lastShownTS asc, timestamp DESC;",
+        f"{text_filter}{{people}} order by lastShownTS asc, timestamp DESC;",
         params, people,
     )
 
 
-def eligible_offset_queries(older, people):
+def eligible_offset_queries(older, people, *, skip_text_only=False):
     """Return count and offset SQL with one shared parameter snapshot."""
+    text_filter = _TEXT_EXCLUSION if skip_text_only else ""
     clause, params = bind_people(
-        "where show = 1 and (lastShownTS < ? or lastShownTS is NULL) {people}",
+        "where show = 1 and (lastShownTS < ? or lastShownTS is NULL) " + text_filter + "{people}",
         (older,), people)
     # Fixed SQL fragments and generated placeholders; values remain bound.
     count = f"select count(*) from pictures {clause}"  # nosec B608

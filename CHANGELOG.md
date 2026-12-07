@@ -4,9 +4,16 @@ Notable changes to Picture Frame are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.7.0] - 2026-12-06
 
-Candidate for v2.6.1.
+### Added
+
+- Review text-only image candidates with `picturesDB5.py --review-text`.
+- Optionally classify a bounded batch during each catalog scan and skip
+  current text-only flags in the slideshow, anniversary picks, and collages.
+  Existing **Do Not Show** choices remain intact.
+
+## [2.6.1] - 2026-12-06
 
 ### Changed
 

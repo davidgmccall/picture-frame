@@ -4,8 +4,10 @@
 
 # pylint: disable=consider-using-f-string,invalid-name,too-many-lines
 
+import argparse
 import datetime
 import glob
+import json
 import os
 import pathlib
 import re
@@ -39,6 +41,7 @@ _normalize_person_name = photo_metadata.normalize_person_name
 
 HOSTNAME = socket.gethostname()
 IN_REVIEW = False
+SKIP_TEXT_ONLY = False
 logger = None  # pylint: disable=invalid-name
 PEOPLE = ()
 THREAD_QUIT = False
@@ -190,7 +193,7 @@ class Connection:
                 ('pictures_anniversary_idx', 'pictures_eligible_idx', 'pictures_history_idx',
                  'pictures_review_idx'))) = 9
             AND (SELECT count(*) FROM pragma_table_info('pictures')
-                 WHERE name IN ('width', 'height', 'dimensions_file_stamp', 'rotation_mirror')) = 4""")[0] == 1
+                 WHERE name IN ('width', 'height', 'dimensions_file_stamp', 'rotation_mirror', 'text_only', 'text_scan_stamp')) = 6""")[0] == 1
 
     def _initialize_schema(self):
         """Create missing schema objects, including indexes on older databases."""
@@ -209,7 +212,9 @@ class Connection:
                            width integer,
                            height integer,
                            dimensions_file_stamp text,
-                           rotation_mirror integer
+                           rotation_mirror integer,
+                           text_only integer,
+                           text_scan_stamp text
                          ); """)
 
         self.execute("""CREATE TABLE IF NOT EXISTS
@@ -272,6 +277,8 @@ class Connection:
                 ("height", "ALTER TABLE pictures ADD COLUMN height integer"),
                 ("dimensions_file_stamp", "ALTER TABLE pictures ADD COLUMN dimensions_file_stamp text"),
                 ("rotation_mirror", "ALTER TABLE pictures ADD COLUMN rotation_mirror integer"),
+                ("text_only", "ALTER TABLE pictures ADD COLUMN text_only integer"),
+                ("text_scan_stamp", "ALTER TABLE pictures ADD COLUMN text_scan_stamp text"),
             ):
                 if name not in columns:
                     self.conn.execute(statement)
@@ -570,7 +577,8 @@ def assign_people(people_list):
 
 def _select_eligible_pictures(path, params, *, anniversary=False):
     """Select visible pictures eligible for display, oldest shown first."""
-    return fetchall(path, *photo_queries.eligible_pictures(params, PEOPLE, anniversary=anniversary))
+    return fetchall(path, *photo_queries.eligible_pictures(
+        params, PEOPLE, anniversary=anniversary, skip_text_only=SKIP_TEXT_ONLY))
 
 
 def get_this_day(path, older, month, day):
@@ -589,7 +597,7 @@ def choose_older_than(path, older, choose_offset):
     """Select one eligible row using a consistent count and ordered offset."""
     with _database_lock, Connection(path) as conn:
         conn.conn.execute("BEGIN")
-        count_sql, offset_sql, params = photo_queries.eligible_offset_queries(older, PEOPLE)
+        count_sql, offset_sql, params = photo_queries.eligible_offset_queries(older, PEOPLE, skip_text_only=SKIP_TEXT_ONLY)
         count = conn.fetchone(count_sql, params)[0]
         if not count:
             return None, ""
@@ -935,6 +943,15 @@ def _refresh_photo_dimensions(local_dir, condb, batch_size=128):
     return updated
 
 
+def flag_text_only_batch(frame_db, local_dir, limit=48, language="eng", *, paths=(), executable="tesseract"):
+    """Update only the local catalog, without imports or backup publishing."""
+    from pictureframe.text_review import flag_catalog_rows
+
+    with Connection(frame_db, copy=False, import_db=False) as connection:
+        return flag_catalog_rows(connection, local_dir, limit, language, _dimension_file_stamp,
+                                 paths=paths, executable=executable)
+
+
 def main():
     """Main for picture frame"""
     global logger
@@ -1008,6 +1025,14 @@ def main():
             logger.info(f"Total Files Processed #{num_files_processed}")
 
             _finish_scan(local_dir, scan_connection)
+            if settings.get("FLAG_TEXT_ONLY", False):
+                try:
+                    counts = flag_text_only_batch(frame_db, local_dir, int(settings.get("TEXT_SCAN_LIMIT", 48)),
+                                                  settings.get("TEXT_SCAN_LANGUAGE", "eng"),
+                                                  executable=settings.get("TEXT_OCR_EXECUTABLE", "tesseract"))
+                    logger.info("Text-only scan results: %s", counts)
+                except OSError as exc:
+                    logger.warning("Text-only scan unavailable: %s", exc)
 
         except OSError as exc:
             logger.error(f"Scan incomplete: {exc}")
@@ -1020,5 +1045,34 @@ def main():
     return ret_val
 
 
+def review_text_main(argv):
+    """Read the configured catalog and print a JSON report without running a scan."""
+    from pictureframe.text_review import review_catalog
+
+    parser = argparse.ArgumentParser(description="Review likely text-only photos without changing the catalog.")
+    parser.add_argument("--review-text", action="store_true", required=True)
+    parser.add_argument("--limit", type=int, default=72, help="maximum number of photos to inspect")
+    parser.add_argument("--language", default="eng", help="installed Tesseract language code")
+    parser.add_argument("--catalog", help="override the configured catalog path")
+    parser.add_argument("--photo-root", help="override the configured photo directory")
+    args = parser.parse_args(argv)
+    if args.limit < 1:
+        parser.error("--limit must be positive")
+    if bool(args.catalog) != bool(args.photo_root):
+        parser.error("--catalog and --photo-root must be supplied together")
+    try:
+        if args.catalog:
+            catalog, photo_root = args.catalog, args.photo_root
+        else:
+            settings = load_config(sys.argv[0], HOSTNAME, DATABASE_REQUIRED)[HOSTNAME]
+            catalog, photo_root = settings["FRAME_DB"], settings["LOCAL_DIR"]
+        json.dump(review_catalog(catalog, photo_root, args.limit, args.language), sys.stdout, indent=2)
+        print()
+        return 0
+    except (ConfigurationError, OSError, sqlite3.Error) as exc:
+        print(f"Text review could not run: {exc}", file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(review_text_main(sys.argv[1:]) if "--review-text" in sys.argv[1:] else main())
