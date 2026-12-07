@@ -4,9 +4,7 @@ Notable changes to Picture Frame are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-Candidate for v2.8.0.
+## [2.8.0] - 2026-12-07
 
 ### Added
 
