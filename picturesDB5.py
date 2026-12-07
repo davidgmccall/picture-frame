@@ -19,6 +19,7 @@ import sys
 import threading
 import tempfile
 from contextlib import closing
+from contextvars import ContextVar
 import time
 from pictureframe import photo_metadata, photo_queries, photo_scanner
 from pictureframe.image_processing import read_photo_dimensions
@@ -53,13 +54,17 @@ _import_workers = set()
 
 def is_in_review():
     """Return the current database navigation mode."""
-    return IN_REVIEW
+    return bool(IN_REVIEW)
 
 
-def toggle_review():
+def toggle_review(mode=True):
     """Switch navigation mode without exposing state mutation to callers."""
     global IN_REVIEW
-    IN_REVIEW = not IN_REVIEW
+    IN_REVIEW = False if IN_REVIEW == mode else mode
+
+
+def is_in_text_review():
+    return IN_REVIEW == photo_queries.TEXT_REVIEW
 
 
 def adapt_date(val):
@@ -98,10 +103,28 @@ for _type in ("date", "datetime", "timestamp"):
 
 
 _exception_reporter = ExceptionReporter()
+display_handles_catalog_locks = ContextVar("display_handles_catalog_locks", default=False)
+
+
+def is_catalog_locked(error):
+    """Recognize SQLite busy and lock results, including extended result codes."""
+    code = getattr(error, "sqlite_errorcode", 0)
+    return isinstance(error, sqlite3.OperationalError) and code & 0xff in (
+        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
+    )
+
+
+def check_catalog_readable(path):
+    """Check whether a catalog read can proceed without adding a busy wait."""
+    uri = pathlib.Path(path).absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as connection:
+        connection.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
 
 
 def log_exception(e, additional=None, push_over=True):
     """Log an exception and optionally send a notification."""
+    if display_handles_catalog_locks.get() and is_catalog_locked(e):
+        return
     _exception_reporter.report(e, logger=logger, hostname=HOSTNAME,
                                filename=__file__, additional=additional,
                                notify=push_over, app_token=os.environ.get("PUSHOVER_DB_APP_TOKEN") or None)
@@ -188,15 +211,16 @@ class Connection:
     def _schema_ready(self):
         """Check required tables and indexes without opening a write transaction."""
         return self.fetchone("""SELECT (SELECT count(*) FROM sqlite_master WHERE
-            (type = 'table' AND name IN ('pictures', 'grp_name', 'person', 'people', 'groups'))
+            (type = 'table' AND name IN ('pictures', 'grp_name', 'person', 'people', 'groups', 'text_keeps'))
             OR (type = 'index' AND tbl_name = 'pictures' AND name IN
                 ('pictures_anniversary_idx', 'pictures_eligible_idx', 'pictures_history_idx',
-                 'pictures_review_idx'))) = 9
+                 'pictures_review_idx'))) = 10
             AND (SELECT count(*) FROM pragma_table_info('pictures')
                  WHERE name IN ('width', 'height', 'dimensions_file_stamp', 'rotation_mirror', 'text_only', 'text_scan_stamp')) = 6""")[0] == 1
 
     def _initialize_schema(self):
         """Create missing schema objects, including indexes on older databases."""
+        self.execute("CREATE TABLE IF NOT EXISTS text_keeps (path TEXT NOT NULL PRIMARY KEY)")
         # make sure tables exist
         self.execute(""" CREATE TABLE IF NOT EXISTS
                           pictures(
@@ -403,6 +427,10 @@ def merge_db(conn_db, import_db_filename, remove=True):
                         rotation_mirror=CASE
                             WHEN excluded.rotation_mirror IS NULL AND excluded.rotation = pictures.rotation
                             THEN pictures.rotation_mirror ELSE excluded.rotation_mirror END""", rows, many=True)
+                conn_db.commit(
+                    "INSERT OR IGNORE INTO text_keeps(path) VALUES (?)",
+                    imcon.fetchall("SELECT path FROM text_keeps"), many=True,
+                )
             conn_db.backup()
             if remove:
                 os.remove(import_db_filename)
@@ -439,33 +467,36 @@ def copy(from_path, to_path):
     log_exception(error, additional=f"unable to copy '{from_path}' to '{to_path}'")
 
 
-def update_import_dbs(import_dir, file_tuple, row):
+def update_import_dbs(import_dir, file_tuple, row, *, keep_only=False):
     """Update import databases"""
     if logger:
         logger.info(f"update_import_dbs({import_dir},{file_tuple})")
 
     def thread_func():
-        for f in glob.glob(os.path.join(import_dir, f"*{file_tuple[0]}*")):
+        catalog_suffix = "".join(file_tuple)
+        for catalog in glob.glob(os.path.join(import_dir, "*" + glob.escape(catalog_suffix))):
             if THREAD_QUIT:
                 break
-            if not re.match(f".*{HOSTNAME}.*", f):
-                import_db = (
-                    os.path.splitext(os.path.splitext(f)[0])[0]
-                    + ".import"
-                    + file_tuple[1]
-                )
-                if logger:
-                    logger.info(f"update_import_dbs: {import_db}")
-                try:
-                    with _database_lock:
-                        if THREAD_QUIT:
-                            break
-                        if not os.path.exists(import_db):
-                            continue
-                        with tempfile.TemporaryDirectory(prefix="picture-import-") as scratch:
-                            tmp_cp_db = os.path.join(scratch, "import.db")
+            name = os.path.basename(catalog)
+            if name.removesuffix(catalog_suffix).removesuffix(".") == HOSTNAME:
+                continue
+            stem, extension = os.path.splitext(catalog)
+            base, suffix = os.path.splitext(stem)
+            import_db = (base if suffix else stem) + ".import" + extension
+            if logger:
+                logger.info(f"update_import_dbs: {import_db}")
+            try:
+                with _database_lock:
+                    if THREAD_QUIT:
+                        break
+                    with tempfile.TemporaryDirectory(prefix="picture-import-") as scratch:
+                        tmp_cp_db = os.path.join(scratch, "import.db")
+                        if os.path.exists(import_db):
                             shutil.copyfile(import_db, tmp_cp_db)
-                            with Connection(tmp_cp_db, import_db=False, copy=False) as conn:
+                        with Connection(tmp_cp_db, import_db=False, copy=False) as conn:
+                            if keep_only:
+                                conn.execute("INSERT OR IGNORE INTO text_keeps(path) VALUES (?)", (row["path"],))
+                            else:
                                 conn.execute(
                                     (
                                         "insert or replace into pictures "
@@ -483,10 +514,10 @@ def update_import_dbs(import_dir, file_tuple, row):
                                         row["rotation_mirror"] if "rotation_mirror" in row.keys() else None,
                                     ),
                                 )
-                            shutil.move(tmp_cp_db, import_db)
-                    time.sleep(0.01)
-                except Exception as e:
-                    log_exception(e, additional=import_db, push_over=False)
+                        shutil.move(tmp_cp_db, import_db)
+                time.sleep(0.01)
+            except Exception as e:
+                log_exception(e, additional=import_db, push_over=False)
 
     def tracked_worker():
         try:
@@ -638,6 +669,18 @@ def update_show(path, pict_id, show):
     return _update_picture(path, pict_id, "update pictures set show = ? where id = ?;", show)
 
 
+def keep_text_photo(path, pict_id):
+    """Save a Keep decision only for a photo currently in the OCR review queue."""
+    def keep(conn):
+        row = conn.fetchone(
+            "SELECT path FROM pictures WHERE id=? AND show=1 AND " + photo_queries.TEXT_SKIPPED, (pict_id,)
+        )
+        if row is not None:
+            conn.execute("INSERT OR IGNORE INTO text_keeps(path) VALUES (?)", (row["path"],))
+        return row
+    return _run_locked(path, keep)
+
+
 def remove_missing_picture(path, picture_path):
     """Remove picture records and their people associations atomically."""
     with _database_lock, Connection(path) as condb:
@@ -676,7 +719,7 @@ def get_num_displayed(path, unavailable=()):
 def prior(path, row):
     """Get previous picture info."""
     if IN_REVIEW:
-        return fetchone(path, *photo_queries.prior(row, True, PEOPLE))
+        return fetchone(path, *photo_queries.prior(row, IN_REVIEW, PEOPLE))
     new_row = fetchone(path, *photo_queries.prior(row, False, PEOPLE))
     if new_row is None:
         return None
@@ -697,7 +740,7 @@ def home(path, _row):
 def end(path, _row):
     """Get last picture info."""
     if IN_REVIEW:
-        return fetchone(path, *photo_queries.end(True, PEOPLE))
+        return fetchone(path, *photo_queries.end(IN_REVIEW, PEOPLE))
     rows = fetchall(path, *photo_queries.end(False, PEOPLE))
     return rows[-1] if rows else None
 

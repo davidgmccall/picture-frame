@@ -81,7 +81,7 @@ class MenuTests(unittest.TestCase):
         for name, methods, args in [
             ('Animation', ['toggleAnimation','next','prior','home','end','queryViewDuration','toggleCollage'], ()),
             ('Repeats', ['queryBrightnessNight','queryRepeatsNight','queryRepeatsWeekday','toggleHomeToday'], ()),
-            ('Image', ['queryToggleShown','rotateM90','rotate90','rotate180','reviewDoNotShowImages'], ()),
+            ('Image', ['queryToggleShown','rotateM90','rotate90','rotate180','reviewDoNotShowImages','reviewTextOnlyPhotos','keepTextPhoto'], ()),
             ('Text', ['sendText']*3, ({'One':'111','Two':'222','Three':'333'},)),
         ]:
             with self.subTest(menu=name):

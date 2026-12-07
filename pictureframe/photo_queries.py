@@ -14,10 +14,34 @@ def bind_people(query, params, people):
     return query.replace("{people}", clause), tuple(params) + people
 
 
-_TEXT_EXCLUSION = (
-    "and NOT (text_only IS 1 AND text_scan_stamp IS NOT NULL "
-    "AND text_scan_stamp IS dimensions_file_stamp) "
+TEXT_REVIEW = "text"
+TEXT_SKIPPED = (
+    "text_only IS 1 AND text_scan_stamp IS NOT NULL "
+    "AND text_scan_stamp IS dimensions_file_stamp AND NOT EXISTS "
+    "(SELECT 1 FROM text_keeps WHERE text_keeps.path=pictures.path)"
 )
+_TEXT_EXCLUSION = f"and NOT ({TEXT_SKIPPED}) "
+
+
+def _review_filter(review):
+    if review == TEXT_REVIEW:
+        return f"show=1 AND {TEXT_SKIPPED}"
+    return "show=0"
+
+
+def _review_step(row, review, people, *, forward):
+    direction, comparison = ("DESC", "<") if forward else ("ASC", ">")
+    query = (f"SELECT * FROM pictures WHERE {_review_filter(review)} "  # nosec B608
+             f"AND (coalesce(timestamp, ''),id) {comparison} (coalesce(?, ''),?) {{people}} "
+             f"ORDER BY coalesce(timestamp, '') {direction}, id {direction} LIMIT 1")
+    return bind_people(query, (row["timestamp"], row["id"]), people)
+
+
+def _review_endpoint(review, people, *, first):
+    direction = "DESC" if first else "ASC"
+    query = (f"SELECT * FROM pictures WHERE {_review_filter(review)} {{people}} "  # nosec B608
+             f"ORDER BY timestamp {direction}, id {direction} LIMIT 1")
+    return bind_people(query, (), people)
 
 
 def eligible_pictures(params, people, *, anniversary=False, skip_text_only=False):
@@ -49,15 +73,21 @@ def eligible_offset_queries(older, people, *, skip_text_only=False):
 def shown_index(row, unavailable, review, people):
     """Build the current position count, excluding unavailable paths."""
     if review:
-        condition, value = "show=0 and timestamp >= ?", row["timestamp"]
+        condition = _review_filter(review)
+        if review == TEXT_REVIEW:
+            condition += " AND (coalesce(timestamp, ''),id) >= (coalesce(?, ''),?)"
+            values = (row["timestamp"], row["id"])
+        else:
+            condition += " AND timestamp >= ?"
+            values = (row["timestamp"],)
     else:
-        condition, value = "lastShownTS >= ?", row["lastShownTS"]
+        condition, values = "lastShownTS >= ?", (row["lastShownTS"],)
     if unavailable:
         condition += " and path not in (" + ",".join("?" for _ in unavailable) + ")"
     return bind_people(
         # Condition is fixed SQL plus generated placeholders.
         f"select count(*) from pictures where {condition} {{people}}",  # nosec B608
-        (value, *unavailable), people)
+        (*values, *unavailable), people)
 
 
 def num_displayed(unavailable, review, people):
@@ -66,7 +96,7 @@ def num_displayed(unavailable, review, people):
         clause = "path not in (" + ",".join("?" for _ in unavailable) + ")"
         if review:
             # Exclusion clause contains only generated placeholders.
-            query = "select count(*) from pictures where show=0 and " + clause + " {people}"  # nosec B608
+            query = f"select count(*) from pictures where {_review_filter(review)} and " + clause + " {people}"  # nosec B608
             return bind_people(query, unavailable, people)
         # Preserve the limit before the outer exclusion and parameter order.
         query = ("select count(*) from (select path from pictures where lastShownTS is not NULL "  # nosec B608
@@ -74,7 +104,7 @@ def num_displayed(unavailable, review, people):
         sql, params = bind_people(query, (), people)
         return sql, (*params, *unavailable)
     if review:
-        return bind_people("select count(*) from pictures where show = 0 {people}", (), people)
+        return bind_people("select count(*) from pictures where " + _review_filter(review) + " {people}", (), people)
     return bind_people(
         "select count(*) from (select 1 from pictures "
         "where lastShownTS is not NULL {people} limit 99)", (), people)
@@ -82,6 +112,8 @@ def num_displayed(unavailable, review, people):
 
 def prior(row, review, people):
     """Build backward navigation for the selected mode."""
+    if review == TEXT_REVIEW:
+        return _review_step(row, review, people, forward=False)
     if review:
         return bind_people(
             "SELECT * FROM pictures "
@@ -95,6 +127,8 @@ def prior(row, review, people):
 
 def next_picture(row, review, people):
     """Build forward navigation for the selected mode."""
+    if review == TEXT_REVIEW:
+        return _review_step(row, review, people, forward=True)
     if review:
         return bind_people(
             "SELECT * FROM pictures "
@@ -108,6 +142,8 @@ def next_picture(row, review, people):
 
 def home(review, people):
     """Build the first-picture query for the selected mode."""
+    if review == TEXT_REVIEW:
+        return _review_endpoint(review, people, first=True)
     if review:
         return bind_people(
             "select * from pictures "
@@ -121,6 +157,8 @@ def home(review, people):
 
 def end(review, people):
     """Build the review endpoint or bounded history query."""
+    if review == TEXT_REVIEW:
+        return _review_endpoint(review, people, first=False)
     if review:
         return bind_people(
             "select * from pictures where show = 0 {people} order by timestamp asc limit 1;", (), people)

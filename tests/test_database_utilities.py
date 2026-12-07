@@ -96,6 +96,30 @@ class DatabaseUtilityTests(unittest.TestCase):
             self.assertIs(entered, cursor)
         cursor.close.assert_called_once()
 
+    def test_catalog_lock_detection_and_nonblocking_recovery_probe(self):
+        db = load_database(mock_exceptions=False)
+        catalog = temporary_root(self) / "catalog.db"
+        with closing(sqlite3.connect(catalog)) as writer:
+            writer.execute("CREATE TABLE example(id INTEGER)")
+            writer.execute("BEGIN EXCLUSIVE")
+            with self.assertRaises(sqlite3.OperationalError) as raised:
+                db.check_catalog_readable(catalog)
+            self.assertTrue(db.is_catalog_locked(raised.exception))
+            with patch.object(db._exception_reporter, "report") as report:
+                token = db.display_handles_catalog_locks.set(True)
+                try:
+                    db.log_exception(raised.exception)
+                    report.assert_not_called()
+                    unrelated = sqlite3.OperationalError("no such table")
+                    db.log_exception(unrelated)
+                    self.assertIs(report.call_args.args[0], unrelated)
+                finally:
+                    db.display_handles_catalog_locks.reset(token)
+                db.log_exception(raised.exception)
+                self.assertIs(report.call_args.args[0], raised.exception)
+            writer.rollback()
+            db.check_catalog_readable(catalog)
+
     def test_connection_and_fetch(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / 'test.db')

@@ -64,6 +64,8 @@ def make_display():
     """Return a fresh headless display with its real state lock."""
     module = load_display()
     display = module.Display.__new__(module.Display)
+    display._catalog_busy_since = None
+    display._catalog_busy_alerted = False
     display.webServerProcess = None
     display.varLock = threading.RLock()
     display.animate = False

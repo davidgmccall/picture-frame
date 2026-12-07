@@ -16,7 +16,7 @@ Recorded Phase 8c CI verification for `1fa4313` (2026-12-06, Python 3.13): **552
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
-**Latest release:** `v2.7.0`. See the [changelog](CHANGELOG.md#270---2026-12-06) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
+**Latest release:** `v2.7.0`. **Next release candidate:** `v2.8.0`. See the [changelog](CHANGELOG.md#unreleased) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
 <!-- phase-15b.3-release:end -->
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
@@ -160,6 +160,14 @@ find Tesseract on its PATH, set `TEXT_OCR_EXECUTABLE` to its absolute path. Set 
 frame's `picture-frame.ini` to skip flagged photos in its automatic slideshow,
 anniversary picks, and collages. Manual **Do Not Show** choices are stored
 separately, and a missing or stale scan result leaves a photo eligible.
+
+Use **Image → Review Text-Only Photos** to browse current OCR skips with the
+usual photo navigation. **Image → Keep in Slideshow** saves an exception for
+the selected photo. This exception survives a new OCR scan and syncs to other
+frames running a build that supports Keep decisions. In a mixed-version
+deployment, set `SYNC_TEXT_KEEPS = False` in `picture-frame.ini` to keep
+these choices on the current frame. **Review Do Not Show Images** lists
+manually hidden photos.
 
 ## Automatic source restart
 

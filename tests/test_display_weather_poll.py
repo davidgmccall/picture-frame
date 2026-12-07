@@ -134,7 +134,7 @@ class WeatherPollTests(unittest.TestCase):
         m, d = self.m, self.d
         d.showTime = False
         m.WAIT_SECS = 10
-        m.picturesDB5 = Mock(is_in_review=Mock(return_value=True))
+        m.picturesDB5 = Mock(is_in_review=Mock(return_value=True), is_in_text_review=Mock(return_value=False))
         d.restartTS = 100
         d.openImage = Mock(return_value=True)
         d.paint, d.setAnimation, d.reviewDoNotShowImages, d.setMenu = (Mock() for _ in range(4))

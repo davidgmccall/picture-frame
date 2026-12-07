@@ -3,6 +3,7 @@ import unittest
 import threading
 import io
 import os
+import sqlite3
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -14,7 +15,13 @@ class WorkerTests(unittest.TestCase):
         self.m, self.d = make_display()
         self.d.workerStopEvent = threading.Event()
         self.d.threadQuit = False
-        self.m.picturesDB5 = Mock(is_in_review=Mock(return_value=False))
+        database = self.m.picturesDB5
+        self.m.picturesDB5 = Mock(
+            is_in_review=Mock(return_value=False),
+            is_in_text_review=Mock(return_value=False),
+            is_catalog_locked=database.is_catalog_locked,
+            display_handles_catalog_locks=database.display_handles_catalog_locks,
+        )
 
     def test_independent_display_pipe_ownership(self):
         m, first = self.m, self.d
@@ -243,6 +250,74 @@ class WorkerTests(unittest.TestCase):
         d.root.after_cancel.assert_called_once_with('old')
         m.logException.assert_called_once_with(error)
         d.root.after.assert_called_once_with(21, d.poll)
+
+    def test_poll_reports_catalog_contention_and_confirmed_recovery(self):
+        d, m = self.d, self.m
+        d.job, d.root, d.animationDuration = None, Mock(), 20
+        d.processQueue = Mock()
+        lock = sqlite3.OperationalError("database is locked")
+        lock.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        d._pollDisplayUpdates = Mock(side_effect=[lock, lock, None, None, None, None])
+        m.picturesDB5.check_catalog_readable.side_effect = [lock, lock, None]
+        with patch.object(m.time, "monotonic", side_effect=[0, 4, 30, 31]):
+            for _ in range(6):
+                d.poll()
+        m.logger.warning.assert_called_once_with(
+            "Photo catalog is temporarily busy. The slideshow will retry automatically."
+        )
+        m.logException.assert_called_once_with(lock, additional="Photo catalog still busy after 30 seconds")
+        m.logger.info.assert_called_once_with("Photo catalog is available again. Slideshow updates resumed.")
+        self.assertIsNone(d._catalog_busy_since)
+        self.assertFalse(d._catalog_busy_alerted)
+        self.assertFalse(m.picturesDB5.display_handles_catalog_locks.get())
+        self.assertEqual(d.root.after.call_count, 6)
+
+    def test_review_text_menu_and_keep(self):
+        d, m = self.d, self.m
+        d.root = Mock()
+        d.setAnimation, d.cancelCollage, d.home = Mock(), Mock(), Mock()
+        d._navigate = Mock(side_effect=[True, False, True, True])
+        d.getCurrentImageData = Mock(return_value={"id": 12})
+        m.picturesDB5.is_in_text_review.side_effect = [True, True, True, False, False]
+        m.picturesDB5.keep_text_photo.side_effect = [{"path": "page.png"}, None]
+        with patch.object(m, "FRAME_DB", "/tmp/catalog.db"), patch.object(m, "IMPORT_DIR", "/test/inboxes"), \
+                patch.object(m, "showinfo") as notice:
+            d.reviewTextOnlyPhotos()
+            d.keepTextPhoto()
+            d.keepTextPhoto()
+            d.keepTextPhoto()
+            d.reviewTextOnlyPhotos()
+            self.assertEqual(notice.call_count, 2)
+        d.home.assert_called_once_with()
+        m.picturesDB5.update_import_dbs.assert_called_once_with(
+            "/test/inboxes", ("catalog", ".db"), {"path": "page.png"}, keep_only=True,
+        )
+
+    def test_review_keep_can_stay_local_during_a_trial(self):
+        d, m = self.d, self.m
+        d.getCurrentImageData = Mock(return_value={"id": 12})
+        d._showTextReviewPhoto = Mock()
+        m.picturesDB5.is_in_text_review.return_value = True
+        m.picturesDB5.keep_text_photo.return_value = {"path": "page.png"}
+        with patch.object(m, "IMPORT_DIR", "/test/inboxes"), patch.dict(m.settings, SYNC_TEXT_KEEPS=False):
+            d.keepTextPhoto()
+        m.picturesDB5.keep_text_photo.assert_called_once_with(m.FRAME_DB, 12)
+        m.picturesDB5.update_import_dbs.assert_not_called()
+        d._showTextReviewPhoto.assert_called_once_with()
+
+    def test_start_leaves_text_review_and_restores_normal_history(self):
+        d, m = self.d, self.m
+        d.animate, d.animationMenu = False, None
+        d._navigate = Mock()
+        d.getBrightness = Mock()
+        d.isCurrentImageShown = Mock(return_value=True)
+        d.writeToWebServer = Mock()
+        d._updateAnimationStatusPanels = Mock()
+        m.picturesDB5.is_in_text_review.return_value = True
+        d.setAnimation(True)
+        self.assertTrue(d.animate)
+        m.picturesDB5.toggle_review.assert_called_once_with("text")
+        d._navigate.assert_called_once_with("home")
 
     def test_poll_shutdown_during_queue(self):
         d = self.d

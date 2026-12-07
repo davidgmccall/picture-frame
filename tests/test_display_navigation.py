@@ -27,6 +27,18 @@ class DisplayNavigationTests(unittest.TestCase):
         d.lastSaved = None
         m.picturesDB5 = Mock()
 
+    def test_text_review_skips_unavailable_first_photo(self):
+        m, d = self.m, self.d
+        missing = {"id": 2, "path": "missing.png"}
+        remaining = {"id": 3, "path": "remaining.png"}
+        m.picturesDB5.is_in_text_review.return_value = True
+        m.picturesDB5.home.return_value = missing
+        m.picturesDB5.next.return_value = remaining
+        d.showCurrentImage = Mock(side_effect=[False, True])
+        d.home()
+        m.picturesDB5.next.assert_called_once_with(m.FRAME_DB, missing)
+        self.assertEqual(d.currentImageData, remaining)
+
     def test_open_image_and_web_export(self):
         m, d = self.m, self.d
         with tempfile.TemporaryDirectory() as directory:

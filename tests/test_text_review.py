@@ -84,6 +84,7 @@ class TextReviewTests(TestCase):
                 db.execute(
                     "INSERT INTO pictures VALUES (1,'page.png',0,NULL,1,NULL,NULL,?,NULL,NULL)", (stamp,)
                 )
+                db.execute("CREATE TABLE text_keeps(path TEXT PRIMARY KEY)")
                 db.row_factory = sqlite3.Row
 
                 class Catalog:
@@ -203,3 +204,54 @@ class TextReviewTests(TestCase):
         connect.assert_called_once_with("catalog.db", copy=False, import_db=False)
         flag.assert_called_once_with(connect.return_value.__enter__.return_value, "photos", 48, "eng",
                                      scanner._dimension_file_stamp, paths=(), executable="tesseract")
+
+    def test_text_review_navigates_ties_and_syncs_a_durable_keep(self):
+        from test_support import load_database
+        from pictureframe import photo_queries
+
+        db = load_database()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            catalog = str(root / ".frame.dropbox.db")
+            with db.Connection(catalog, copy=False, import_db=False) as connection:
+                connection.commit(
+                    "INSERT INTO pictures(path,timestamp,rotation,show,text_only,text_scan_stamp,dimensions_file_stamp) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    [("a.jpg", None, 90, 1, 1, "v1", "v1"),
+                     ("b.jpg", None, 0, 1, 1, "v1", "v1"),
+                     ("stale.jpg", None, 0, 1, 1, "v1", "v2"),
+                     ("hidden.jpg", None, 0, 0, 1, "v1", "v1")], many=True,
+                )
+            db.toggle_review(photo_queries.TEXT_REVIEW)
+            self.assertTrue(db.is_in_review())
+            self.assertTrue(db.is_in_text_review())
+            first = db.home(catalog, None)
+            last = db.end(catalog, None)
+            self.assertEqual((first["path"], last["path"]), ("b.jpg", "a.jpg"))
+            self.assertEqual(db.next(catalog, first)["path"], last["path"])
+            self.assertEqual(db.prior(catalog, last)["path"], first["path"])
+            self.assertEqual(db.get_shown_index(catalog, last), 2)
+            self.assertEqual(db.get_num_displayed(catalog, ("a.jpg",)), 1)
+            kept = db.keep_text_photo(catalog, first["id"])
+            self.assertEqual(kept["path"], "b.jpg")
+            self.assertIsNone(db.keep_text_photo(catalog, first["id"]))
+            self.assertEqual(db.get_num_displayed(catalog), 1)
+
+            peer = root / "peer.frame.dropbox.db"
+            with db.Connection(str(peer), copy=False, import_db=False) as connection:
+                connection.execute("INSERT INTO pictures(path,rotation,show) VALUES ('b.jpg',180,0)")
+            worker = db.update_import_dbs(str(root), (".frame.dropbox", ".db"), kept, keep_only=True)
+            worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+            inbox = root / "peer.frame.import.db"
+            with db.Connection(str(peer), copy=False, import_db=False) as connection:
+                db.merge_db(connection, str(inbox))
+                self.assertEqual(connection.fetchone("SELECT path FROM text_keeps")[0], "b.jpg")
+                self.assertEqual(tuple(connection.fetchone("SELECT rotation,show FROM pictures")), (180, 0))
+
+            with db.Connection(catalog, copy=False, import_db=False) as connection:
+                connection.execute("UPDATE pictures SET dimensions_file_stamp='v2',text_scan_stamp='v2' WHERE path='b.jpg'")
+                sql, _, params = photo_queries.eligible_offset_queries("9999-12-31", (), skip_text_only=True)
+                self.assertEqual(connection.fetchone(sql, params)[0], 2)
+            db.toggle_review(photo_queries.TEXT_REVIEW)
+            self.assertFalse(db.is_in_review())

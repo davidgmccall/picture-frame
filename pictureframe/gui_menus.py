@@ -92,6 +92,10 @@ def getImageMenu(self, menu, resetRestartTS):
         self.imageMenu.add_separator()
         self.imageMenu.add_command(label="Review Do Not Show Images",
                                    command=self.reviewDoNotShowImages)
+        self.imageMenu.add_command(label="Review Text-Only Photos",
+                                   command=self.reviewTextOnlyPhotos)
+        self.imageMenu.add_command(label="Keep in Slideshow",
+                                   command=self.keepTextPhoto)
     return self.imageMenu
 
 

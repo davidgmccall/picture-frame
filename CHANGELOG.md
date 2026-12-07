@@ -4,6 +4,33 @@ Notable changes to Picture Frame are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Candidate for v2.8.0.
+
+### Added
+
+- **Image → Review Text-Only Photos** lists photos skipped by the OCR filter.
+  **Keep in Slideshow** restores a selected photo and saves the exception
+  across scans without changing its manual visibility or orientation.
+- Frames running this release can sync Keep decisions through their existing
+  catalog import directory.
+
+### Fixed
+
+- Create missing catalog edit inboxes and compare peer hostnames exactly so
+  menu edits from `raspad` also reach `raspad5`.
+- Log temporary SQLite catalog locks once, confirm when catalog reads recover,
+  and send the usual error notification if contention lasts 30 seconds.
+
+### Upgrade notes
+
+- Picture Frame adds the Keep table automatically when it opens the catalog.
+  On a mixed-version fleet, set `SYNC_TEXT_KEEPS = False` until the receiving
+  frames support Keep decisions.
+- The **Review Text-Only Photos** and **Keep in Slideshow** physical-screen
+  trial passed on `raspad`.
+
 ## [2.7.0] - 2026-12-06
 
 ### Added

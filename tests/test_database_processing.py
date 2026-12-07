@@ -125,6 +125,34 @@ class DatabaseProcessingTests(unittest.TestCase):
             self.assertEqual(tuple(conn.fetchone('select path,rotation,show from pictures')), ('new.jpg',90,1))
         self.assertFalse((self.root / 'localhost.import.db').exists())
 
+    def test_menu_edits_reach_empty_peer_inboxes(self):
+        db = self.db
+        hosts = ("raspad", "raspad5", "framepi5")
+        db.IMPORT_DIR = str(self.root)
+        for host in hosts:
+            (self.root / f"{host}.frame.dropbox.db").touch()
+
+        for sender in hosts:
+            with self.subTest(sender=sender):
+                db.HOSTNAME = sender
+                row = dict(path=f"{sender}.jpg", timestamp=None, year=2026,
+                           month=12, day=6, rotation=90, show=0, rotation_mirror=0)
+                worker = db.update_import_dbs(db.IMPORT_DIR, (".frame.dropbox", ".db"), row)
+                worker.join(timeout=5)
+                self.assertFalse(worker.is_alive())
+                self.assertFalse((self.root / f"{sender}.frame.import.db").exists())
+
+                for recipient in set(hosts) - {sender}:
+                    db.HOSTNAME = recipient
+                    catalog = self.root / recipient / ".frame.dropbox.db"
+                    catalog.parent.mkdir(exist_ok=True)
+                    with db.Connection(str(catalog)) as conn:
+                        result = conn.fetchone(
+                            "select rotation, show, rotation_mirror from pictures where path=?", (row["path"],)
+                        )
+                        self.assertEqual(tuple(result), (90, 0, 0))
+                    self.assertFalse((self.root / f"{recipient}.frame.import.db").exists())
+
     def test_import_worker_tracking(self):
         db = self.db
         entered = threading.Event()

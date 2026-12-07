@@ -43,6 +43,7 @@ from tkinter import (ACTIVE, BOTH, BOTTOM, BooleanVar, CENTER, Canvas,
                      DISABLED, Frame, HORIZONTAL, LEFT, Label, Menu,
                      PanedWindow, RIGHT, TOP, Tk, YES)
 import tkinter.font as tkFont
+from tkinter.messagebox import showinfo
 from tkdialogs import AboutDialog, ConfirmDialog, NumberDialog, TwoNumberDialog
 from pictureframe.display_utils import (
     sizeof_fmt, imageHash, toAmPm, ambient_brightness, clock_brightness,
@@ -50,7 +51,7 @@ from pictureframe.display_utils import (
 from pytz import timezone
 from pictureframe import web_server
 from PIL import Image, ImageTk, ImageEnhance
-from pictureframe import photo_selection
+from pictureframe import photo_selection, photo_queries
 from pictureframe import image_processing
 from pictureframe import image_transitions
 from pictureframe import display_presentation
@@ -252,6 +253,8 @@ class Display():
 
         (self.width, self.height) = w, h
         self.job=None
+        self._catalog_busy_since = None
+        self._catalog_busy_alerted = False
         self.menuJob=None
         self.sendTextJob=None
         self.insideTempExceptionCount = 0
@@ -991,7 +994,7 @@ class Display():
             method, args = commands[func]
             getattr(self, method)(*args)
         elif func == "/start":
-            if picturesDB5.is_in_review():
+            if picturesDB5.is_in_review() and not picturesDB5.is_in_text_review():
                 self.reviewDoNotShowImages()
             self.setAnimation(True)
         elif func in ("/doNotShow", "/show"):
@@ -1064,7 +1067,7 @@ class Display():
                 self.paint()
                 self.setAnimation(True)
 
-            if picturesDB5.is_in_review():
+            if picturesDB5.is_in_review() and not picturesDB5.is_in_text_review():
                 self.reviewDoNotShowImages()
 
             self.setMenu(False)
@@ -1114,6 +1117,7 @@ class Display():
     def poll(self):
         if self.threadQuit:
             return
+        token = picturesDB5.display_handles_catalog_locks.set(True)
         try:
             if self.job is not None:
                 self.root.after_cancel(self.job)
@@ -1127,15 +1131,33 @@ class Display():
                 return
 
             self._pollDisplayUpdates()
+            if self._catalog_busy_since is not None:
+                picturesDB5.check_catalog_readable(FRAME_DB)
+                logger.info("Photo catalog is available again. Slideshow updates resumed.")
+                self._catalog_busy_since = None
+                self._catalog_busy_alerted = False
 
         except Exception as e:
-            logException(e)
+            if picturesDB5.is_catalog_locked(e):
+                self._reportCatalogLock(e)
+            else:
+                logException(e)
         finally:
+            picturesDB5.display_handles_catalog_locks.reset(token)
             if not self.threadQuit:
                 try:
                     self.job = self.root.after(self.animationDuration+1, self.poll)
                 except Exception as e:
                     logException(e)
+
+    def _reportCatalogLock(self, error):
+        now = time.monotonic()
+        if self._catalog_busy_since is None:
+            self._catalog_busy_since = now
+            logger.warning("Photo catalog is temporarily busy. The slideshow will retry automatically.")
+        elif now - self._catalog_busy_since >= 30 and not self._catalog_busy_alerted:
+            self._catalog_busy_alerted = True
+            logException(error, additional="Photo catalog still busy after 30 seconds")
 
     def _pollDisplayUpdates(self):
         if self.animate :
@@ -1681,6 +1703,32 @@ class Display():
         picturesDB5.toggle_review()
         self.home()
 
+    @resetTS
+    @stopAnimation
+    def reviewTextOnlyPhotos(self):
+        picturesDB5.toggle_review(photo_queries.TEXT_REVIEW)
+        if picturesDB5.is_in_text_review():
+            self._showTextReviewPhoto()
+        else:
+            self.home()
+
+    @resetTS
+    def keepTextPhoto(self):
+        row = self.getCurrentImageData()
+        if picturesDB5.is_in_text_review() and row is not None:
+            kept = picturesDB5.keep_text_photo(FRAME_DB, row["id"])
+            if kept is not None and IMPORT_DIR and settings.get("SYNC_TEXT_KEEPS", True):
+                picturesDB5.update_import_dbs(
+                    IMPORT_DIR, os.path.splitext(os.path.basename(FRAME_DB)), kept, keep_only=True
+                )
+            self._showTextReviewPhoto()
+        else:
+            showinfo("Keep in Slideshow", "Open Review Text-Only Photos to choose a photo.", parent=self.root)
+
+    def _showTextReviewPhoto(self):
+        if not self._navigate("home"):
+            showinfo("Review Text-Only Photos", "No more text-only photos to review.", parent=self.root)
+
     def _setRotation(self, rotation, mirrored):
         row = self.getCurrentImageData()
         updated = picturesDB5.update_manual_rotation(FRAME_DB, row["id"], rotation, mirrored)
@@ -1723,14 +1771,17 @@ class Display():
             logger.debug("%s: no matching picture", direction)
             return
         previous_anniversary = self.isShowingThisDay()
-        step = {"home": "prior", "end": "next"}.get(direction, direction)
+        endpoints = {"home": "prior", "end": "next"}
+        if picturesDB5.is_in_text_review() is True:
+            endpoints = {"home": "next", "end": "prior"}
+        step = endpoints.get(direction, direction)
         visited = set()
         while row is not None and row["id"] not in visited:
             visited.add(row["id"])
             logger.debug("%s: row=%s", direction, row["id"])
             self.setCurrentImageData(row, False)
             if self.showCurrentImage():
-                return
+                return True
             self.setCurrentImageData(cur, previous_anniversary)
             row = getattr(picturesDB5, step)(FRAME_DB, row)
 
@@ -1800,6 +1851,9 @@ class Display():
 
     @resetTS
     def setAnimation(self,animate):
+        if animate and picturesDB5.is_in_text_review():
+            picturesDB5.toggle_review(photo_queries.TEXT_REVIEW)
+            self._navigate("home")
         if not self.animate and animate and not self.isCurrentImageShown():
             self.getNextImage()
         self.animate=animate
