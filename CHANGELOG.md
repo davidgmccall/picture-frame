@@ -4,6 +4,26 @@ Notable changes to Picture Frame are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Candidate for v2.9.0.
+
+### Added
+
+- Face-centered zoom for single photos starts with the full image fitted,
+  then moves toward the detected face or group. Zoom is capped to keep
+  faces visible. Photos without current face bounds use centered zoom.
+- The periodic `picturesDB5.py` scan can detect faces locally with YuNet
+  in bounded batches. Saved face bounds are refreshed when the photo,
+  orientation, or model changes.
+
+### Upgrade notes
+
+- Existing catalogs gain the face cache columns automatically. Configure
+  `FACE_SCAN_MODEL` on the scanner and enable `FACE_ZOOM` on the display
+  to opt in. The scanner requires a compatible OpenCV build and NumPy.
+- The face-centered zoom physical-screen trial passed on `raspad`.
+
 ## [2.8.0] - 2026-12-07
 
 ### Added

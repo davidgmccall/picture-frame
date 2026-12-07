@@ -13,6 +13,9 @@ LOCAL_DIR = ${HOME}/Pictures/picture-frame/
 STARTEND = False
 SCAN_EXTS = [ ".png", ".PNG", ".jpg", ".JPG", ".jpeg", ".JPEG" ]
 TRACE = False
+; Optional absolute path to a YuNet ONNX model. Requires OpenCV and NumPy.
+FACE_SCAN_MODEL = None
+FACE_SCAN_LIMIT = 96
 ; Ordered [regex, replacement, ignore_case] rules; keep personal rules private.
 PERSON_NAME_RULES = [[r"\s+&\s+", "&", False]]
 

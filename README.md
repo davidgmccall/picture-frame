@@ -16,7 +16,7 @@ Recorded Phase 8c CI verification for `1fa4313` (2026-12-06, Python 3.13): **552
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
-**Latest release:** `v2.8.0`. See the [changelog](CHANGELOG.md#280---2026-12-07) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
+**Latest release:** `v2.8.0`. **Next release candidate:** `v2.9.0`. See the [changelog](CHANGELOG.md#unreleased) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
 <!-- phase-15b.3-release:end -->
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
@@ -168,6 +168,20 @@ frames running a build that supports Keep decisions. In a mixed-version
 deployment, set `SYNC_TEXT_KEEPS = False` in `picture-frame.ini` to keep
 these choices on the current frame. **Review Do Not Show Images** lists
 manually hidden photos.
+
+## Face-centered zoom
+
+Set `FACE_SCAN_MODEL` in `picturesDB5.ini` to a local YuNet ONNX model.
+Install a compatible OpenCV build with `FaceDetectorYN` and NumPy for the
+scanner. The regular catalog scan processes up to `FACE_SCAN_LIMIT` photos
+per run (96 by default) and saves normalized face bounds. It refreshes
+results when a file, its saved orientation, or the model changes.
+
+Set `FACE_ZOOM = True` in `picture-frame.ini` to use those bounds for
+single-photo zoom. The zoom starts with the fitted photo, aims at the face
+or group, and caps growth to keep the faces visible. Photos without usable
+bounds use the normal centered zoom. Detection runs locally and stores
+geometry only.
 
 ## Automatic source restart
 

@@ -81,6 +81,20 @@ def apply_exif_orientation(photo):
     return orientation
 
 
+def orient_photo(photo, rotation, mirror):
+    """Apply the same catalog orientation precedence as the display."""
+    if rotation == 0 and mirror is None:
+        apply_exif_orientation(photo)
+    oriented = photo.transpose(Image.Transpose.FLIP_LEFT_RIGHT) if mirror else photo
+    if rotation == 0:
+        return oriented
+    try:
+        return oriented.rotate(rotation, expand=True)
+    finally:
+        if oriented is not photo:
+            oriented.close()
+
+
 def read_exif_oriented_dimensions(filename):
     """Read the dimensions that EXIF correction would produce, without decoding."""
     try:

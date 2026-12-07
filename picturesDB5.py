@@ -216,7 +216,7 @@ class Connection:
                 ('pictures_anniversary_idx', 'pictures_eligible_idx', 'pictures_history_idx',
                  'pictures_review_idx'))) = 10
             AND (SELECT count(*) FROM pragma_table_info('pictures')
-                 WHERE name IN ('width', 'height', 'dimensions_file_stamp', 'rotation_mirror', 'text_only', 'text_scan_stamp')) = 6""")[0] == 1
+                 WHERE name IN ('width', 'height', 'dimensions_file_stamp', 'rotation_mirror', 'text_only', 'text_scan_stamp', 'face_scan_key', 'face_bounds')) = 8""")[0] == 1
 
     def _initialize_schema(self):
         """Create missing schema objects, including indexes on older databases."""
@@ -238,7 +238,9 @@ class Connection:
                            dimensions_file_stamp text,
                            rotation_mirror integer,
                            text_only integer,
-                           text_scan_stamp text
+                           text_scan_stamp text,
+                           face_scan_key text,
+                           face_bounds text
                          ); """)
 
         self.execute("""CREATE TABLE IF NOT EXISTS
@@ -303,6 +305,8 @@ class Connection:
                 ("rotation_mirror", "ALTER TABLE pictures ADD COLUMN rotation_mirror integer"),
                 ("text_only", "ALTER TABLE pictures ADD COLUMN text_only integer"),
                 ("text_scan_stamp", "ALTER TABLE pictures ADD COLUMN text_scan_stamp text"),
+                ("face_scan_key", "ALTER TABLE pictures ADD COLUMN face_scan_key text"),
+                ("face_bounds", "ALTER TABLE pictures ADD COLUMN face_bounds text"),
             ):
                 if name not in columns:
                     self.conn.execute(statement)
@@ -1013,6 +1017,15 @@ def flag_text_only_batch(frame_db, local_dir, limit=48, language="eng", *, paths
                                  paths=paths, executable=executable)
 
 
+def scan_photo_faces(frame_db, local_dir, model, limit=96):
+    """Detect faces in a bounded set of catalog photos without publishing imports."""
+    from pictureframe.face_scan import scan_face_batch
+
+    model = pathlib.Path(__file__).resolve().parent / pathlib.Path(model).expanduser()
+    with Connection(frame_db, copy=False, import_db=False) as connection:
+        return scan_face_batch(connection, local_dir, model, limit, _dimension_file_stamp)
+
+
 def main():
     """Main for picture frame"""
     global logger
@@ -1094,6 +1107,14 @@ def main():
                     logger.info("Text-only scan results: %s", counts)
                 except OSError as exc:
                     logger.warning("Text-only scan unavailable: %s", exc)
+
+            if model := settings.get("FACE_SCAN_MODEL"):
+                try:
+                    counts = scan_photo_faces(frame_db, local_dir, model,
+                                             int(settings.get("FACE_SCAN_LIMIT", 96)))
+                    logger.info("Face scan results: %s", dict(counts))
+                except (OSError, ValueError) as exc:
+                    logger.warning("Face scan unavailable: %s", exc)
 
         except OSError as exc:
             logger.error(f"Scan incomplete: {exc}")

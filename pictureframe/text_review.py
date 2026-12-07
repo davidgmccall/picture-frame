@@ -13,7 +13,7 @@ import subprocess  # nosec B404 - local OCR, fixed argument vector
 
 from PIL import Image
 
-from .image_processing import apply_exif_orientation
+from .image_processing import orient_photo
 
 
 def select_sample(rows, limit):
@@ -27,20 +27,6 @@ def select_sample(rows, limit):
     generator.shuffle(others)
     png_count = min(len(pngs), max(limit // 2, limit - len(others)))
     return pngs[:png_count] + others[:limit - png_count]
-
-
-def orient_photo(photo, rotation, mirror):
-    """Apply the same catalog orientation precedence as the display."""
-    if rotation == 0 and mirror is None:
-        apply_exif_orientation(photo)
-    oriented = photo.transpose(Image.Transpose.FLIP_LEFT_RIGHT) if mirror else photo
-    if rotation == 0:
-        return oriented
-    try:
-        return oriented.rotate(rotation, expand=True)
-    finally:
-        if oriented is not photo:
-            oriented.close()
 
 
 def text_metrics(tsv, width, height, flat_background):

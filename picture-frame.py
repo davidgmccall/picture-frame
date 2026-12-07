@@ -52,7 +52,7 @@ from pytz import timezone
 from pictureframe import web_server
 from PIL import Image, ImageTk, ImageEnhance
 from pictureframe import photo_selection, photo_queries
-from pictureframe import image_processing
+from pictureframe import face_zoom, image_processing
 from pictureframe import image_transitions
 from pictureframe import display_presentation
 from pictureframe import gui_menus
@@ -104,6 +104,7 @@ DEFAULT_HOME_TODAY     = settings["DEFAULT_HOME_TODAY"]
 IMPORT_DIR             = settings["IMPORT_DIR"]
 INFO_PANE_WIDTH        = settings["INFO_PANE_WIDTH"]
 FRAME_DB               = settings["FRAME_DB"]
+FACE_ZOOM              = settings.get("FACE_ZOOM", False)
 ICON_DIR               = settings["ICON_DIR"]
 INSIDE_TEMP_SIZE       = settings["INSIDE_TEMP_SIZE"]
 LOCAL_DIR              = settings["LOCAL_DIR"]
@@ -519,15 +520,19 @@ class Display():
             logException(e,f"index={index},size={len(self.currentImages)}", pushOver=False)
         return (0,0)
 
-    def resizeCurrentImage(self,w,h,index=-1):
+    def resizeCurrentImage(self,w,h,index=-1, *, crop=None):
         info = self.currentImages[index]
         size = int(w), int(h)
-        if info["resized"].size != size or min(size) <= 10:
-            resized = image_processing.resize_for_display(info["original"], w, h)
+        if info["resized"].size != size or info.get("faceCrop") != crop or min(size) <= 10:
+            if crop is None:
+                resized = image_processing.resize_for_display(info["original"], w, h)
+            else:
+                resized = info["original"].resize(size, Image.Resampling.BILINEAR, box=crop)
             if resized is not info["resized"]:
                 image_transitions.clear_prepared(self)
                 info.pop("canvasSource", None)
             info["resized"] = resized
+            info["faceCrop"] = crop
 
     _forceCollage = False
     _threePhotoRequest = None
@@ -1233,12 +1238,18 @@ class Display():
         return True
 
     @startEnd
-    def setImage(self,width,height,index=-1):
+    def setImage(self,width,height,index=-1, *, face_viewport=None):
         try:
             (imageWidth, imageHeight)=self.getCurrentImageSize(index)
             size = image_processing.fit_size(imageWidth, imageHeight, width, height)
             if size is not None:
-                self.resizeCurrentImage(*size, index)
+                if face_viewport is None:
+                    self.resizeCurrentImage(*size, index)
+                else:
+                    visible, crop = face_zoom.face_crop(
+                        (imageWidth, imageHeight), size, face_viewport, self.currentImages[index]["faceBounds"],
+                    )
+                    self.resizeCurrentImage(*visible, index, crop=crop)
         except Exception as e:
             logException(e,f"setImage(width={width},height={height},index={index}) of size=#{len(self.currentImages)}")
             return False
@@ -1609,6 +1620,9 @@ class Display():
                 self._acceptPreparedPicture(origImage)
                 self.currentImages[-1]["exifOrientation"] = exif_orientation
                 self.currentImages[-1]["manualMirror"] = bool(manual_mirror)
+                if FACE_ZOOM and self.collage["count"] < 0:
+                    self.currentImages[-1]["faceBounds"] = face_zoom.cached_face_bounds(imageData, signature)
+
 
                 webImage = None
                 if needs_web:

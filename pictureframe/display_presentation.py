@@ -65,7 +65,10 @@ def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
             continue
         anchor=CENTER
         if collage['count'] < 0:
-            noErrors=resize(w,h,i)
+            if images[i].get("faceBounds"):
+                noErrors = resize(w, h, i, face_viewport=(int(2 * x), int(2 * y)))
+            else:
+                noErrors = resize(w, h, i)
         elif clipped:
             slot = collage['count'] - i - 1
             xx, yy, cell_width, cell_height = cells[slot]

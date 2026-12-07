@@ -27,6 +27,15 @@ class DatabaseBranchTests(unittest.TestCase):
         flag.assert_called_with(self.config["FRAME_DB"], self.config["LOCAL_DIR"], 3, "eng",
                                 executable="/private/tesseract")
 
+    def test_periodic_face_scan_uses_configured_model_and_batch_size(self):
+        db = self.db
+        self.config.update(FACE_SCAN_MODEL="/private/face.onnx", FACE_SCAN_LIMIT=12)
+        with patch.object(db, "scan_photo_faces", side_effect=[{"with_faces": 2}, OSError("no model")]) as scan:
+            self.assertEqual(self.scan(lambda _: {}), 0)
+            self.assertEqual(self.scan(lambda _: {}), 0)
+        self.assertEqual(scan.call_count, 2)
+        scan.assert_called_with(self.config["FRAME_DB"], self.config["LOCAL_DIR"], "/private/face.onnx", 12)
+
     def scan(self, metadata):
         db = self.db
         with patch.object(db, 'load_config', return_value={db.HOSTNAME:self.config}), patch.object(db, 'file_to_dict', side_effect=metadata), patch.object(db.signal, 'signal'), patch('builtins.print'):
