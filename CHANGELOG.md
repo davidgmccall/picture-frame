@@ -6,7 +6,25 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.5.3.
+Candidate for v2.6.0.
+
+### Added
+
+- Apply an image's EXIF orientation, including mirrored orientations, when
+  its saved catalog rotation is 0°. Existing nonzero manual rotations retain
+  their current behavior.
+- Use the same orientation for the physical display, web preview, and
+  three-photo collage placement. Source files and saved angles are
+  preserved.
+
+### Verification
+
+- All 591 application tests passed with 100% statement and branch coverage.
+- Local previews compared real photos before and after EXIF correction and
+  confirmed that saved manual rotations were preserved. The RasPad
+  physical-screen trial passed.
+
+## [2.5.3] - 2026-12-06
 
 ### Changed
 
@@ -297,7 +315,8 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.5.2...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.5.3...main
+[2.5.3]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.3
 [2.5.2]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.2
 [2.5.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.1
 [2.5.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.0

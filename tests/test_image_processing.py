@@ -7,6 +7,16 @@ from pictureframe import image_processing as fi
 
 
 class ImageTests(unittest.TestCase):
+    def test_exif_orientation_ignores_invalid_or_unreadable_metadata(self):
+        from pictureframe import image_processing
+        with Image.new('RGB', (30, 20)) as photo:
+            photo.getexif()[274] = 99
+            image_processing.apply_exif_orientation(photo)
+            self.assertEqual(photo.size, (30, 20))
+            with unittest.mock.patch.object(photo, 'getexif', side_effect=OSError('Bad EXIF')):
+                image_processing.apply_exif_orientation(photo)
+            self.assertEqual(photo.size, (30, 20))
+
     def test_unavailable_cache_revalidates(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "photo.jpg"

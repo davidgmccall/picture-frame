@@ -1562,6 +1562,8 @@ class Display():
                 try:
                     raw = source_resources.enter_context(
                         closing(image_processing._open_decoded(filename)))
+                    if rotate == 0:
+                        image_processing.apply_exif_orientation(raw)
                     origImage = self._prepareRotatedPicture(
                         raw, filename, rotate, displayBrightness)
                 except image_processing.ImageDecodeError as exc:

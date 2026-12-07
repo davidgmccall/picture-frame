@@ -4,7 +4,7 @@ import os
 from collections import OrderedDict
 from contextlib import closing
 from functools import lru_cache
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageOps
 
 
 class ImageDecodeError(Exception):
@@ -52,6 +52,33 @@ def read_photo_dimensions(filename):
     try:
         with Image.open(filename) as photo:
             return photo.size
+    except (OSError, Image.DecompressionBombError):
+        return None
+
+
+def _exif_orientation(photo):
+    """Return a usable orientation tag, or upright for missing or malformed EXIF."""
+    try:
+        value = photo.getexif().get(274, 1)
+    except (OSError, ValueError, SyntaxError, TypeError):
+        return 1
+    return value if isinstance(value, int) and 1 <= value <= 8 else 1
+
+
+def apply_exif_orientation(photo):
+    """Normalize the decoded pixels and their metadata in memory."""
+    if _exif_orientation(photo) != 1:
+        ImageOps.exif_transpose(photo, in_place=True)
+
+
+def read_exif_oriented_dimensions(filename):
+    """Read the dimensions that EXIF correction would produce, without decoding."""
+    try:
+        with Image.open(filename) as photo:
+            width, height = photo.size
+            if _exif_orientation(photo) in (5, 6, 7, 8):
+                return height, width
+            return width, height
     except (OSError, Image.DecompressionBombError):
         return None
 

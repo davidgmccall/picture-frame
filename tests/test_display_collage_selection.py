@@ -193,9 +193,9 @@ class CollageSelectionTests(unittest.TestCase):
         d, m = self.d, self.m
         d.threadQuit = False
         inventory = [
-            dict(id=1, path='landscape.jpg', width=80, height=40, rotation=0),
+            dict(id=1, path='landscape.jpg', width=80, height=40, rotation=180),
             dict(id=2, path='rotated.jpg', width=80, height=40, rotation=90),
-            dict(id=3, path='second.jpg', width=90, height=40, rotation=0),
+            dict(id=3, path='second.jpg', width=90, height=40, rotation=180),
         ]
         request = (object(), 3)
         d._threePhotoRequest = request
@@ -205,6 +205,17 @@ class CollageSelectionTests(unittest.TestCase):
             d._prepareThreePhotoRows(request, datetime.now())
         self.assertEqual([row['id'] for row in d._threePhotoRows], [2, 1, 3])
         read.assert_not_called()
+
+    def test_three_photo_orientation_uses_exif_only_for_zero_saved_rotation(self):
+        with TemporaryDirectory() as tmp, Image.new('RGB', (80, 50)) as photo:
+            filename = Path(tmp) / 'tagged.png'
+            exif = photo.getexif()
+            for tag, expected in ((1, 'landscape'), (2, 'landscape'), (6, 'portrait'), (7, 'portrait')):
+                with self.subTest(tag=tag):
+                    exif[274] = tag
+                    photo.save(filename, exif=exif)
+                    self.assertEqual(photo_selection.displayed_orientation(filename, 0, (80, 50)), expected)
+                    self.assertEqual(photo_selection.displayed_orientation(filename, 180, (80, 50)), 'landscape')
 
     def test_three_photo_slot_requests_then_consumes_a_worker_plan(self):
         d = self.d

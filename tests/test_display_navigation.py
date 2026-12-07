@@ -51,6 +51,37 @@ class DisplayNavigationTests(unittest.TestCase):
             d.currentImageData = None
             self.assertFalse(d.openImage())
 
+    def test_exif_zero_rotation_and_manual_override_match_display_and_web(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory, Image.new('RGBA', (40, 20), 'black') as source:
+            m.LOCAL_DIR = directory
+            m.WEB_DIR = directory + '/'
+            m.START_WEBSERVER = True
+            m.THUMBNAIL = m.COLOR_BACKGROUND = False
+            source.putpixel((0, 0), (255, 0, 0, 255))
+            filename = Path(directory) / 'photo.png'
+            for tag, rotation, transform in (
+                (6, 0, Image.Transpose.ROTATE_270),
+                (7, 0, Image.Transpose.TRANSVERSE),
+                (6, 90, Image.Transpose.ROTATE_90),
+            ):
+                with self.subTest(tag=tag, rotation=rotation):
+                    source.getexif()[274] = tag
+                    source.save(filename, exif=source.getexif())
+                    original_bytes = filename.read_bytes()
+                    d.lastSaved = None
+                    d.currentImageData['rotation'] = rotation
+                    d.getBrightness.return_value = 0.5
+                    self.assertTrue(d.openImage())
+                    with source.transpose(transform) as expected, Image.open(Path(directory) / 'cur.png') as web:
+                        self.assertEqual(web.size, expected.size)
+                        self.assertEqual(web.convert('RGBA').tobytes(), expected.tobytes())
+                        self.assertEqual(d.currentImage().size, expected.size)
+                        marked = next((x, y) for y in range(expected.height) for x in range(expected.width)
+                                      if expected.getpixel((x, y))[0])
+                        self.assertEqual(d.currentImage().getpixel(marked), (127, 0, 0, 255))
+                    self.assertEqual(filename.read_bytes(), original_bytes)
+
     def test_web_brightness_independent_of_display(self):
         m, d = self.m, self.d
         with tempfile.TemporaryDirectory() as directory:

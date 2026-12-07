@@ -2,7 +2,7 @@
 import secrets
 from math import cos, isclose, radians, sin
 
-from .image_processing import read_photo_dimensions
+from .image_processing import read_exif_oriented_dimensions, read_photo_dimensions
 
 
 def select_anniversary(now, older, get_this_day, database):
@@ -42,8 +42,10 @@ def home_repeat_window(now, night, weekday):
 
 
 def displayed_orientation(filename, rotation, dimensions=None):
-    """Classify the rotated bounding box, using catalog dimensions when present."""
-    if not dimensions or not all(isinstance(value, int) and value > 0 for value in dimensions):
+    """Classify the same orientation the display will use for this photo."""
+    if rotation == 0:
+        dimensions = read_exif_oriented_dimensions(filename)
+    elif not dimensions or not all(isinstance(value, int) and value > 0 for value in dimensions):
         dimensions = read_photo_dimensions(filename)
     if dimensions is None:
         return None
