@@ -1,6 +1,7 @@
 """Exercise automatic and manual collage selection without a GUI."""
 from pictureframe.collage_state import (
-    FIVE_COLLAGE, FOUR_COLLAGE, THREE_COLLAGE, THREE_PHOTO_LAYOUT, TWO_COLLAGE, TWO_PHOTO_SPLIT,
+    FIVE_COLLAGE, FIVE_PHOTO_LAYOUT, FOUR_COLLAGE, FOUR_PHOTO_LAYOUT,
+    THREE_COLLAGE, THREE_PHOTO_LAYOUT, TWO_COLLAGE, TWO_PHOTO_SPLIT,
 )
 import unittest
 import threading
@@ -119,6 +120,16 @@ class CollageSelectionTests(unittest.TestCase):
             self.assertFalse(d.stepAnimation())
             rand.assert_called_once_with(10)
             self.assertFalse(d._forceCollage)
+
+    def test_force_four_or_five_photos_directly_with_automatic_collages_off(self):
+        d, m = self.d, self.m
+        with patch.object(m.secrets, 'randbelow') as rand:
+            for layout, template in ((FOUR_PHOTO_LAYOUT, FOUR_COLLAGE), (FIVE_PHOTO_LAYOUT, FIVE_COLLAGE)):
+                d.forceCollage(layout=layout)
+                self.assertTrue(d._advanceCollage())
+                self.assertEqual(d.collage, template)
+                self.assertIsNot(d.collage, template)
+            rand.assert_not_called()
 
     def test_collage_templates_are_not_mutated(self):
         d, m = self.d, self.m

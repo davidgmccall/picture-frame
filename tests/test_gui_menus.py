@@ -39,7 +39,7 @@ class MenuTests(unittest.TestCase):
         display = Mock(animationMenu=None)
         result = gui_menus.getAnimationMenu(display, Mock(), Mock())
         self.assertIs(result, gui_menus.getAnimationMenu(display, Mock(), Mock()))
-        menu.assert_called_once()
+        self.assertEqual(menu.call_count, 2)
         display.setAnimation.assert_called_once_with(display.animate)
         display.setAllowCollage.assert_called_once_with(display.allowCollage)
 
@@ -78,7 +78,7 @@ class MenuTests(unittest.TestCase):
     @patch('pictureframe.gui_menus.Menu')
     def test_menu_commands_and_cache(self, menu):
         for name, methods, args in [
-            ('Animation', ['toggleAnimation','next','prior','home','end','queryViewDuration','forceCollage','toggleCollage'], ()),
+            ('Animation', ['toggleAnimation','next','prior','home','end','queryViewDuration','toggleCollage'], ()),
             ('Repeats', ['queryBrightnessNight','queryRepeatsNight','queryRepeatsWeekday','toggleHomeToday'], ()),
             ('Image', ['queryToggleShown','rotateM90','rotate90','rotate180','reviewDoNotShowImages'], ()),
             ('Text', ['sendText']*3, ({'One':'111','Two':'222','Three':'333'},)),
@@ -87,16 +87,12 @@ class MenuTests(unittest.TestCase):
                 display = Mock()
                 setattr(display, name.lower()+'Menu', None)
                 menu.reset_mock()
+                menu.side_effect = lambda *args, **kwargs: Mock()
                 builder = getattr(gui_menus, 'get'+name+'Menu')
                 result = builder(display, Mock(), Mock(), *args)
                 self.assertIs(result, builder(display, Mock(), Mock(), *args))
-                menu.assert_called_once()
+                self.assertEqual(menu.call_count, 2 if name == 'Animation' else 1)
                 calls = result.add_command.call_args_list
-                if name == 'Animation':
-                    split, three = (entry.kwargs for entry in calls[-2:])
-                    self.assertEqual(split['label'], 'Force Collage: Two-Photo Split')
-                    self.assertEqual(three['label'], 'Force Collage: Three-Photo Layout')
-                    calls = calls[:-2]
                 self.assertEqual(len(calls), len(methods))
                 for call, method in zip(calls, methods, strict=True):
                     call.kwargs['command']()
@@ -105,10 +101,21 @@ class MenuTests(unittest.TestCase):
                 if name == 'Text':
                     self.assertEqual([c.args for c in display.sendText.call_args_list], [('111','One'),('222','Two'),('333','Three')])
                 if name == 'Animation':
-                    split['command']()
-                    display.forceCollage.assert_called_with(layout=gui_menus.TWO_PHOTO_SPLIT)
-                    three['command']()
-                    display.forceCollage.assert_called_with(layout=gui_menus.THREE_PHOTO_LAYOUT)
+                    submenu = result.add_cascade.call_args.kwargs
+                    self.assertEqual(submenu['label'], 'Force Collage')
+                    commands = [entry.kwargs for entry in submenu['menu'].add_command.call_args_list]
+                    self.assertEqual([command['label'] for command in commands], [
+                        'Two-Photo Split', 'Three-Photo Layout', 'Four Photos', 'Five Photos',
+                        'Random (Four or Five Photos)',
+                    ])
+                    for command, layout in zip(commands[:-1], (
+                        gui_menus.TWO_PHOTO_SPLIT, gui_menus.THREE_PHOTO_LAYOUT,
+                        gui_menus.FOUR_PHOTO_LAYOUT, gui_menus.FIVE_PHOTO_LAYOUT,
+                    ), strict=True):
+                        command['command']()
+                        display.forceCollage.assert_called_with(layout=layout)
+                    commands[-1]['command']()
+                    display.forceCollage.assert_called_with()
 
     @patch('pictureframe.gui_menus.BooleanVar')
     @patch('pictureframe.gui_menus.StringVar')

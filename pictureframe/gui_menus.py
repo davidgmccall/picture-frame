@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from tkinter import Menu, StringVar, BooleanVar
 
-from .collage_state import THREE_PHOTO_LAYOUT, TWO_PHOTO_SPLIT
+from .collage_state import FIVE_PHOTO_LAYOUT, FOUR_PHOTO_LAYOUT, THREE_PHOTO_LAYOUT, TWO_PHOTO_SPLIT
 
 HELP_MENU_FONT = ("bold testament", 20)
 
@@ -37,12 +37,18 @@ def getAnimationMenu(self, menu, resetRestartTS):
                                        command=self.end)
         self.animationMenu.add_command(command=self.queryViewDuration,
                                        underline=0)
-        self.animationMenu.add_command(label="Force Collage", command=self.forceCollage)
+        force_menu = Menu(self.animationMenu, tearoff=False, font=("bold testament", 20))
+        force_menu.add_command(label="Two-Photo Split",
+                               command=lambda: self.forceCollage(layout=TWO_PHOTO_SPLIT))
+        force_menu.add_command(label="Three-Photo Layout",
+                               command=lambda: self.forceCollage(layout=THREE_PHOTO_LAYOUT))
+        force_menu.add_command(label="Four Photos",
+                               command=lambda: self.forceCollage(layout=FOUR_PHOTO_LAYOUT))
+        force_menu.add_command(label="Five Photos",
+                               command=lambda: self.forceCollage(layout=FIVE_PHOTO_LAYOUT))
+        force_menu.add_command(label="Random (Four or Five Photos)", command=self.forceCollage)
+        self.animationMenu.add_cascade(label="Force Collage", menu=force_menu)
         self.animationMenu.add_command(command=self.toggleCollage)
-        self.animationMenu.add_command(label="Force Collage: Two-Photo Split",
-                                       command=lambda: self.forceCollage(layout=TWO_PHOTO_SPLIT))
-        self.animationMenu.add_command(label="Force Collage: Three-Photo Layout",
-                                       command=lambda: self.forceCollage(layout=THREE_PHOTO_LAYOUT))
         self.setAllowCollage(self.allowCollage)
         self.setViewDuration(self.viewDuration)
         self.setAnimation(self.animate)

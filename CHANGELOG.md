@@ -20,10 +20,12 @@ Candidate for v2.6.0.
 - The Rotate menu turns the photo from its displayed orientation and saves
   the result as a manual override, including mirrored photos and turns
   that land on 0°.
+- Group the manual collage choices under **Animation → Force Collage** and
+  add direct choices for four- and five-photo layouts.
 
 ### Verification
 
-- All 594 application tests passed with 100% statement and branch coverage.
+- All 595 application tests passed with 100% statement and branch coverage.
 - Local previews compared real photos before and after EXIF correction.
   Tests covered saved rotations, explicit manual zero, and mirrored
   overrides, including catalog migration and import.
