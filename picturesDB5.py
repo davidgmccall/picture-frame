@@ -410,6 +410,22 @@ def _is_retryable_lock_error(e):
         or (code is None and "locked" in str(e).lower()))
 
 
+def _local_import_path(conn_db, path):
+    """Match Camera Uploads edits across hosts with different directory spellings."""
+    spaced, compact = "Camera Uploads/", "CameraUploads/"
+    if path.startswith(spaced):
+        alternate = compact + path.removeprefix(spaced)
+    elif path.startswith(compact):
+        alternate = spaced + path.removeprefix(compact)
+    else:
+        return path
+    match = conn_db.fetchone(
+        "SELECT path FROM pictures WHERE path IN (?,?) ORDER BY path = ? DESC LIMIT 1",
+        (path, alternate, path),
+    )
+    return path if match is None else match["path"]
+
+
 def merge_db(conn_db, import_db_filename, remove=True):
     """Merge import database"""
     if os.path.isfile(import_db_filename):
@@ -420,6 +436,7 @@ def merge_db(conn_db, import_db_filename, remove=True):
                 rows = [tuple(row[key] for key in (
                     "path", "timestamp", "year", "month", "day", "rotation", "show",
                     "rotation_mirror")) for row in imcon.fetchall("select * from pictures")]
+                rows = [(_local_import_path(conn_db, path), *fields) for path, *fields in rows]
                 conn_db.commit(
                     """insert into pictures (path, timestamp, year, month, day, rotation, show, rotation_mirror)
                     values (?,?,?,?,?,?,?,?) on conflict (path)
@@ -429,7 +446,8 @@ def merge_db(conn_db, import_db_filename, remove=True):
                             THEN pictures.rotation_mirror ELSE excluded.rotation_mirror END""", rows, many=True)
                 conn_db.commit(
                     "INSERT OR IGNORE INTO text_keeps(path) VALUES (?)",
-                    imcon.fetchall("SELECT path FROM text_keeps"), many=True,
+                    [(_local_import_path(conn_db, row["path"]),) for row in imcon.fetchall("SELECT path FROM text_keeps")],
+                    many=True,
                 )
             conn_db.backup()
             if remove:

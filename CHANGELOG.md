@@ -19,7 +19,8 @@ Candidate for v2.8.0.
 ### Fixed
 
 - Create missing catalog edit inboxes and compare peer hostnames exactly so
-  menu edits from `raspad` also reach `raspad5`.
+  menu edits from `raspad` also reach `raspad5`. Resolve the Camera Uploads
+  spelling used by the receiving catalog when the photo is already present.
 - Log temporary SQLite catalog locks once, confirm when catalog reads recover,
   and send the usual error notification if contention lasts 30 seconds.
 

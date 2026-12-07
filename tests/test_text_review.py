@@ -255,3 +255,32 @@ class TextReviewTests(TestCase):
                 self.assertEqual(connection.fetchone(sql, params)[0], 2)
             db.toggle_review(photo_queries.TEXT_REVIEW)
             self.assertFalse(db.is_in_review())
+
+    def test_import_matches_camera_uploads_aliases_in_both_directions(self):
+        from test_support import load_database
+
+        db = load_database()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for number, (local_prefix, incoming_prefix) in enumerate(
+                (("Camera Uploads/", "CameraUploads/"), ("CameraUploads/", "Camera Uploads/"))
+            ):
+                with self.subTest(local=local_prefix):
+                    local = str(root / f"local-{number}.db")
+                    incoming = str(root / f"incoming-{number}.db")
+                    target = local_prefix + "photo.jpg"
+                    source = incoming_prefix + "photo.jpg"
+                    fresh = incoming_prefix + "new.jpg"
+                    with db.Connection(incoming, copy=False, import_db=False) as queued:
+                        queued.commit("INSERT INTO pictures(path,rotation,show) VALUES (?,90,0)",
+                                      [(source,), (fresh,)], many=True)
+                        queued.execute("INSERT INTO text_keeps(path) VALUES (?)", (source,))
+                    with db.Connection(local, copy=False, import_db=False) as catalog:
+                        catalog.execute("INSERT INTO pictures(path,rotation,show) VALUES (?,0,1)", (target,))
+                        db.merge_db(catalog, incoming)
+                        self.assertEqual(tuple(catalog.fetchone(
+                            "SELECT rotation,show FROM pictures WHERE path=?", (target,)
+                        )), (90, 0))
+                        self.assertIsNone(catalog.fetchone("SELECT path FROM pictures WHERE path=?", (source,)))
+                        self.assertEqual(catalog.fetchone("SELECT path FROM text_keeps")[0], target)
+                        self.assertIsNotNone(catalog.fetchone("SELECT path FROM pictures WHERE path=?", (fresh,)))
