@@ -41,9 +41,9 @@ def home_repeat_window(now, night, weekday):
             (now.hour >= weekday[1] and now.hour < night[0]))
 
 
-def displayed_orientation(filename, rotation, dimensions=None):
+def displayed_orientation(filename, rotation, dimensions=None, *, manual_mirror=None):
     """Classify the same orientation the display will use for this photo."""
-    if rotation == 0:
+    if rotation == 0 and manual_mirror is None:
         dimensions = read_exif_oriented_dimensions(filename)
     elif not dimensions or not all(isinstance(value, int) and value > 0 for value in dimensions):
         dimensions = read_photo_dimensions(filename)

@@ -73,6 +73,7 @@ class DisplayNavigationTests(unittest.TestCase):
                     d.currentImageData['rotation'] = rotation
                     d.getBrightness.return_value = 0.5
                     self.assertTrue(d.openImage())
+                    self.assertEqual(d.currentImages[-1]["exifOrientation"], 1 if rotation else tag)
                     with source.transpose(transform) as expected, Image.open(Path(directory) / 'cur.png') as web:
                         self.assertEqual(web.size, expected.size)
                         self.assertEqual(web.convert('RGBA').tobytes(), expected.tobytes())
@@ -505,9 +506,9 @@ class DisplayNavigationTests(unittest.TestCase):
         d.showCurrentImage = Mock()
         m.FRAME_DB = 'frame.db'
         m.IMPORT_DIR = '/imports'
-        def rotate(_db, _ident, angle):
-            return dict(d.currentImageData, rotation=angle)
-        m.picturesDB5.update_rotation.side_effect = rotate
+        def rotate(_db, _ident, angle, mirrored):
+            return dict(d.currentImageData, rotation=angle, rotation_mirror=int(mirrored))
+        m.picturesDB5.update_manual_rotation.side_effect = rotate
         for method, expected_angles in (
             ('rotate90', (0, 90, 180, -90)),
             ('rotateM90', (180, -90, 0, 90)),
@@ -518,11 +519,41 @@ class DisplayNavigationTests(unittest.TestCase):
                     d.currentImageData['rotation'] = start
                     getattr(d, method)()
                     self.assertEqual(d.currentImageData['rotation'], expected)
-                    m.picturesDB5.update_rotation.assert_called_with('frame.db',1,expected)
+                    m.picturesDB5.update_manual_rotation.assert_called_with('frame.db',1,expected,False)
         m.picturesDB5.update_show.return_value = dict(d.currentImageData, show=False)
         d.toggleShow()
         self.assertFalse(d.currentImageData['show'])
         m.picturesDB5.update_show.assert_called_once_with('frame.db',1,False)
+
+    def test_menu_rotates_from_displayed_exif_and_preserves_manual_zero(self):
+        m, d = self.m, self.d
+        with tempfile.TemporaryDirectory() as directory, Image.new('RGB', (40, 20), 'black') as source:
+            m.LOCAL_DIR = directory
+            m.FRAME_DB = str(Path(directory) / 'pictures.db')
+            m.COLOR_BACKGROUND = m.START_WEBSERVER = False
+            m.IMPORT_DIR = '/imports'
+            d.showCurrentImage = d.openImage
+            source.putpixel((0, 0), (255, 0, 0))
+            def update(_db, _ident, angle, mirrored):
+                return dict(d.currentImageData, rotation=angle, rotation_mirror=int(mirrored))
+            m.picturesDB5.update_manual_rotation.side_effect = update
+            for tag, mirrored in ((6, False), (7, True)):
+                with self.subTest(tag=tag):
+                    source.getexif()[274] = tag
+                    source.save(Path(directory) / 'photo.png', exif=source.getexif())
+                    d.currentImageData.update(rotation=0, rotation_mirror=None)
+                    self.assertTrue(d.openImage())
+                    with d.currentImage().rotate(90, expand=True) as expected:
+                        d.rotate90()
+                        self.assertEqual(d.currentImageData['rotation'], 0)
+                        self.assertEqual(d.currentImageData['rotation_mirror'], int(mirrored))
+                        self.assertEqual(d.currentImages[-1]['exifOrientation'], 1)
+                        self.assertEqual(d.currentImage().tobytes(), expected.tobytes())
+                    self.assertTrue(d.openImage())
+                    self.assertEqual(d.currentImage().size, source.size)
+                    d.rotate90()
+                    self.assertEqual(d.currentImageData['rotation'], 90)
+                    self.assertEqual(d.currentImageData['rotation_mirror'], int(mirrored))
 
     def test_loading_a_photo_preserves_its_anniversary_flag_for_the_badge(self):
         m, d = self.m, self.d

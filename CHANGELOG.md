@@ -11,18 +11,24 @@ Candidate for v2.6.0.
 ### Added
 
 - Apply an image's EXIF orientation, including mirrored orientations, when
-  its saved catalog rotation is 0°. Existing nonzero manual rotations retain
-  their current behavior.
+  its saved catalog rotation is 0° and it has no manual override. Existing
+  nonzero manual rotations retain their current behavior.
 - Use the same orientation for the physical display, web preview, and
   three-photo collage placement. Source files and saved angles are
-  preserved.
+  preserved. The photo information shows the applied EXIF transform or
+  the saved manual angle.
+- The Rotate menu turns the photo from its displayed orientation and saves
+  the result as a manual override, including mirrored photos and turns
+  that land on 0°.
 
 ### Verification
 
-- All 591 application tests passed with 100% statement and branch coverage.
-- Local previews compared real photos before and after EXIF correction and
-  confirmed that saved manual rotations were preserved. The RasPad
-  physical-screen trial passed.
+- All 594 application tests passed with 100% statement and branch coverage.
+- Local previews compared real photos before and after EXIF correction.
+  Tests covered saved rotations, explicit manual zero, and mirrored
+  overrides, including catalog migration and import.
+- The RasPad physical-screen trial confirmed the correction, photo
+  information, and Rotate menu behavior.
 
 ## [2.5.3] - 2026-12-06
 

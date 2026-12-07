@@ -107,6 +107,12 @@ Both INI files use `[DEFAULT]` settings with optional hostname-specific override
 
 **Display menu controls:** `Animation → Allow Collage: Yes/No` enables automatic layout selection for the current session. A single photo has twice the chance of any individual collage size. Turning it off lets an in-progress collage finish; `Force Collage` still requests a single collage even when automatic selection is off. `Force Collage: Two-Photo Split` shows the next two photos side by side for portrait pairs or stacked for landscape pairs. Mixed pairs use the arrangement that shows both photos with the most combined screen area. Both photos slowly zoom within their halves, with excess clipped at the center and edges. `Force Collage: Three-Photo Layout` shows the next three photos in a large left panel and two stacked right panels. It prefers a portrait on the left and landscapes on the right, and fills any remaining panels with eligible photos. Each panel clips its slow zoom. Photos with known dates show a contrast-aware date inside the image, in both single and collage layouts. Anniversary photos are labeled “On this day” for an exact date match or “Around this day” for a nearby date. `File → Toggle Time` shows or hides the right-hand clock and weather panel. The pane measures its content, respects `INFO_PANE_WIDTH` as a minimum (200 pixels when `None`), and grows for longer labels without shrinking on shorter ones during the session. Restarting restores the INI settings.
 
+**Photo orientation:** If the catalog angle is 0° and there is no manual
+override, the frame applies EXIF orientation. The photo information shows
+the applied EXIF transform or the saved manual angle. The Rotate menu
+turns the photo from its current orientation and saves the result, even
+when it lands on 0°.
+
 **Fullscreen startup:** the window is constructed while withdrawn, then mapped with a fullscreen request (not a competing maximization request). A bounded startup verification retries at approximately 250 ms and 1 s if fullscreen is not confirmed, and logs a warning after the final check at approximately 2.5 s. Normal menu and exit controls remain available; fullscreen support depends on the desktop window manager.
 
 **Bundled solar icons:** `assets/sunrise-6.gif` and `assets/sunset-6.gif` are included. A file with the same name in `ICON_DIR` takes precedence. Keep `ICON_DIR` writable for downloaded weather icons.

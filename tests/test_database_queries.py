@@ -177,6 +177,24 @@ class DatabaseQueryTests(unittest.TestCase):
             self.assertIsNone(row['height'])
             self.assertEqual(conn.fetchone('SELECT name FROM person')[0], 'Alice')
 
+    def test_manual_rotation_migrates_and_round_trips_through_import(self):
+        with closing(sqlite3.connect(self.path)) as raw, raw:
+            raw.execute('ALTER TABLE pictures DROP COLUMN rotation_mirror')
+        row = self.db.update_manual_rotation(self.path, 2, 0, True)
+        self.assertEqual((row['rotation'], row['rotation_mirror']), (0, 1))
+        self.assertIsNone(self.db.get_by_id(self.path, 1)['rotation_mirror'])
+        source = Path(self.path).with_name('import.db')
+        with self.db.Connection(source, copy=False, import_db=False) as import_db:
+            import_db.execute("INSERT INTO pictures(path,rotation,show,rotation_mirror) VALUES ('2',0,1,0)")
+        with self.db.Connection(self.path, copy=False, import_db=False) as target:
+            self.db.merge_db(target, source, remove=False)
+            self.assertEqual(tuple(target.fetchone("SELECT rotation,rotation_mirror FROM pictures WHERE id=2")), (0, 0))
+        with self.db.Connection(source, copy=False, import_db=False) as import_db:
+            import_db.execute("UPDATE pictures SET show=0,rotation_mirror=NULL WHERE path='2'")
+        with self.db.Connection(self.path, copy=False, import_db=False) as target:
+            self.db.merge_db(target, source, remove=False)
+            self.assertEqual(tuple(target.fetchone("SELECT show,rotation_mirror FROM pictures WHERE id=2")), (0, 0))
+
     def test_existing_schema_skips_initialization(self):
         with patch.object(self.db.Connection, '_initialize_schema') as initialize:
             with self.db.Connection(self.path, copy=False, import_db=False) as conn:

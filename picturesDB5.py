@@ -154,7 +154,7 @@ class Connection:
             # Check the actual database on every open, including replaced files.
             if not self._schema_ready():
                 self._initialize_schema()
-                self._ensure_photo_dimension_columns()
+                self._ensure_photo_metadata_columns()
 
             self._import_or_backup(import_db, copy_db)
 
@@ -190,7 +190,7 @@ class Connection:
                 ('pictures_anniversary_idx', 'pictures_eligible_idx', 'pictures_history_idx',
                  'pictures_review_idx'))) = 9
             AND (SELECT count(*) FROM pragma_table_info('pictures')
-                 WHERE name IN ('width', 'height', 'dimensions_file_stamp')) = 3""")[0] == 1
+                 WHERE name IN ('width', 'height', 'dimensions_file_stamp', 'rotation_mirror')) = 4""")[0] == 1
 
     def _initialize_schema(self):
         """Create missing schema objects, including indexes on older databases."""
@@ -208,7 +208,8 @@ class Connection:
                            lastShownTS timestamp,
                            width integer,
                            height integer,
-                           dimensions_file_stamp text
+                           dimensions_file_stamp text,
+                           rotation_mirror integer
                          ); """)
 
         self.execute("""CREATE TABLE IF NOT EXISTS
@@ -261,7 +262,7 @@ class Connection:
         self.execute("""CREATE INDEX IF NOT EXISTS pictures_review_idx
             ON pictures(timestamp) WHERE show = 0""")
 
-    def _ensure_photo_dimension_columns(self):
+    def _ensure_photo_metadata_columns(self):
         """Upgrade older catalogs atomically, including concurrent first opens."""
         self.conn.execute("BEGIN IMMEDIATE")
         with self.conn:
@@ -270,6 +271,7 @@ class Connection:
                 ("width", "ALTER TABLE pictures ADD COLUMN width integer"),
                 ("height", "ALTER TABLE pictures ADD COLUMN height integer"),
                 ("dimensions_file_stamp", "ALTER TABLE pictures ADD COLUMN dimensions_file_stamp text"),
+                ("rotation_mirror", "ALTER TABLE pictures ADD COLUMN rotation_mirror integer"),
             ):
                 if name not in columns:
                     self.conn.execute(statement)
@@ -386,11 +388,14 @@ def merge_db(conn_db, import_db_filename, remove=True):
             with Connection(import_db_filename, import_db=False, copy=False) as imcon:
                 rows = [tuple(row[key] for key in (
                     "path", "timestamp", "year", "month", "day", "rotation", "show",
-                    "rotation", "show")) for row in imcon.fetchall("select * from pictures")]
+                    "rotation_mirror")) for row in imcon.fetchall("select * from pictures")]
                 conn_db.commit(
-                    """insert into pictures (path, timestamp, year, month, day, rotation, show)
-                    values (?,?,?,?,?,?,?) on conflict (path)
-                    do update set rotation=?, show=?""", rows, many=True)
+                    """insert into pictures (path, timestamp, year, month, day, rotation, show, rotation_mirror)
+                    values (?,?,?,?,?,?,?,?) on conflict (path)
+                    do update set rotation=excluded.rotation, show=excluded.show,
+                        rotation_mirror=CASE
+                            WHEN excluded.rotation_mirror IS NULL AND excluded.rotation = pictures.rotation
+                            THEN pictures.rotation_mirror ELSE excluded.rotation_mirror END""", rows, many=True)
             conn_db.backup()
             if remove:
                 os.remove(import_db_filename)
@@ -457,8 +462,8 @@ def update_import_dbs(import_dir, file_tuple, row):
                                 conn.execute(
                                     (
                                         "insert or replace into pictures "
-                                        "(path, timestamp, year, month, day, rotation, show) "
-                                        "values (?, ?, ?, ?, ?, ?, ?)"
+                                        "(path, timestamp, year, month, day, rotation, show, rotation_mirror) "
+                                        "values (?, ?, ?, ?, ?, ?, ?, ?)"
                                     ),
                                     (
                                         row["path"],
@@ -468,6 +473,7 @@ def update_import_dbs(import_dir, file_tuple, row):
                                         row["day"],
                                         row["rotation"],
                                         row["show"],
+                                        row["rotation_mirror"] if "rotation_mirror" in row.keys() else None,
                                     ),
                                 )
                             shutil.move(tmp_cp_db, import_db)
@@ -592,10 +598,10 @@ def choose_older_than(path, older, choose_offset):
         return row, name
 
 
-def _update_picture(path, pict_id, query, value):
+def _update_picture(path, pict_id, query, *values):
     """Update a picture and return its refreshed row under the same lock."""
     def update(condb):
-        condb.execute(query, (value, pict_id))
+        condb.execute(query, (*values, pict_id))
         return condb.fetchone("select * from pictures where id = ?;", (pict_id,))
 
     return _run_locked(path, update)
@@ -609,6 +615,14 @@ def update_last_shown_ts(path, pict_id, last_shown_ts):
 def update_rotation(path, pict_id, rotation):
     """Update rotation picture info."""
     return _update_picture(path, pict_id, "update pictures set rotation = ? where id = ?;", rotation)
+
+
+def update_manual_rotation(path, pict_id, rotation, mirrored):
+    """Save a rotation relative to raw pixels, including an explicit zero."""
+    return _update_picture(
+        path, pict_id, "update pictures set rotation = ?, rotation_mirror = ? where id = ?;",
+        rotation, int(mirrored),
+    )
 
 
 def update_show(path, pict_id, show):

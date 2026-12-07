@@ -65,10 +65,20 @@ def _exif_orientation(photo):
     return value if isinstance(value, int) and 1 <= value <= 8 else 1
 
 
+# EXIF transforms represented as a horizontal mirror followed by a
+# counterclockwise turn. This is also the catalog's manual override order.
+EXIF_ROTATIONS = {
+    1: (0, False), 2: (0, True), 3: (180, False), 4: (180, True),
+    5: (90, True), 6: (-90, False), 7: (-90, True), 8: (90, False),
+}
+
+
 def apply_exif_orientation(photo):
-    """Normalize the decoded pixels and their metadata in memory."""
-    if _exif_orientation(photo) != 1:
+    """Normalize the decoded pixels in memory and return the applied EXIF tag."""
+    orientation = _exif_orientation(photo)
+    if orientation != 1:
         ImageOps.exif_transpose(photo, in_place=True)
+    return orientation
 
 
 def read_exif_oriented_dimensions(filename):

@@ -216,6 +216,8 @@ class CollageSelectionTests(unittest.TestCase):
                     photo.save(filename, exif=exif)
                     self.assertEqual(photo_selection.displayed_orientation(filename, 0, (80, 50)), expected)
                     self.assertEqual(photo_selection.displayed_orientation(filename, 180, (80, 50)), 'landscape')
+                    self.assertEqual(photo_selection.displayed_orientation(
+                        filename, 0, (80, 50), manual_mirror=0), 'landscape')
 
     def test_three_photo_slot_requests_then_consumes_a_worker_plan(self):
         d = self.d

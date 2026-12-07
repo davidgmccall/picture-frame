@@ -1306,7 +1306,8 @@ class Display():
         def orientation_for(row):
             dimensions = (row['width'], row['height']) if 'width' in row.keys() else None
             return photo_selection.displayed_orientation(
-                os.path.join(LOCAL_DIR, row['path']), row['rotation'], dimensions)
+                os.path.join(LOCAL_DIR, row['path']), row['rotation'], dimensions,
+                manual_mirror=row['rotation_mirror'] if 'rotation_mirror' in row.keys() else None)
 
         def eligible():
             for row in rows:
@@ -1460,7 +1461,9 @@ class Display():
         path = self.getCurrentImagePath()
         index = self.getCurrentImageIndex()
         numDisplayed = self.get_num_displayed()
-        angle = f"∡{self.getCurrentImageRotation()}"
+        info = self.currentImages[-1] if self.currentImages else {}
+        angle = display_presentation.photo_orientation_text(
+            self.getCurrentImageRotation(), info.get("exifOrientation"), info.get("manualMirror", False))
         shown = "✓" if self.isCurrentImageShown() else "∅"
         font=tkFont.Font(weight="bold", size=20)
         text=f" {angle} {shown} {index} of {numDisplayed}: {LOCAL_DIR}{path}   ({remainingSecs(self.restartTS,time.time())}) "
@@ -1556,14 +1559,20 @@ class Display():
             return display_brightness
 
         rotate = imageData['rotation']
+        manual_mirror = imageData['rotation_mirror'] if 'rotation_mirror' in imageData.keys() else None
         needs_web = START_WEBSERVER and imageData != self.lastSaved
         with ExitStack() as web_resources:
             with ExitStack() as source_resources:
                 try:
                     raw = source_resources.enter_context(
                         closing(image_processing._open_decoded(filename)))
-                    if rotate == 0:
-                        image_processing.apply_exif_orientation(raw)
+                    exif_orientation = 1
+                    if manual_mirror:
+                        mirrored = raw.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+                        source_resources.close()
+                        raw = source_resources.enter_context(closing(mirrored))
+                    elif rotate == 0 and manual_mirror is None:
+                        exif_orientation = image_processing.apply_exif_orientation(raw)
                     origImage = self._prepareRotatedPicture(
                         raw, filename, rotate, displayBrightness)
                 except image_processing.ImageDecodeError as exc:
@@ -1575,6 +1584,8 @@ class Display():
                 if not needs_web or display_brightness == 1:
                     source_resources.close()
                 self._acceptPreparedPicture(origImage)
+                self.currentImages[-1]["exifOrientation"] = exif_orientation
+                self.currentImages[-1]["manualMirror"] = bool(manual_mirror)
 
                 webImage = None
                 if needs_web:
@@ -1669,9 +1680,9 @@ class Display():
         picturesDB5.toggle_review()
         self.home()
 
-    def _setRotation(self, rotation):
+    def _setRotation(self, rotation, mirrored):
         row = self.getCurrentImageData()
-        updated = picturesDB5.update_rotation(FRAME_DB, row["id"], rotation)
+        updated = picturesDB5.update_manual_rotation(FRAME_DB, row["id"], rotation, mirrored)
         self._applyImageUpdate(updated)
 
     def _applyImageUpdate(self, updated):
@@ -1683,7 +1694,11 @@ class Display():
 
     def _rotateBy(self, degrees):
         rotation = self.currentImageData["rotation"]
-        self._setRotation((rotation + degrees + 90) % 360 - 90)
+        mirrored = self.currentImageData["rotation_mirror"] if "rotation_mirror" in self.currentImageData.keys() else None
+        if rotation == 0 and mirrored is None and self.currentImages:
+            orientation = self.currentImages[-1].get("exifOrientation", 1)
+            rotation, mirrored = image_processing.EXIF_ROTATIONS[orientation]
+        self._setRotation((rotation + degrees + 90) % 360 - 90, bool(mirrored))
 
     @stopAnimation
     def rotate90(self):

@@ -17,6 +17,7 @@ class DisplayRemainingTests(unittest.TestCase):
 
     def test_labels(self):
         m, d = self.m, self.d
+        d.currentImages = []
         d.getCurrentImagePath = Mock(return_value='long-photo-name.jpg')
         d.getCurrentImageIndex = Mock(return_value=2)
         d.get_num_displayed = Mock(return_value=5)
@@ -45,6 +46,27 @@ class DisplayRemainingTests(unittest.TestCase):
         d.isShowingThisDay.return_value = False
         d.addShowingDayYear(dict(year=2021, month=4, day=5), False)
         self.assertEqual(d.currentImages[-1]['dateText'], '2021/04/05')
+
+    def test_photo_information_reports_applied_exif_or_saved_rotation(self):
+        m, d = self.m, self.d
+        d.getCurrentImagePath = Mock(return_value='photo.jpg')
+        d.getCurrentImageIndex = Mock(return_value=1)
+        d.get_num_displayed = Mock(return_value=8)
+        d.isCurrentImageShown = Mock(return_value=True)
+        d.canvas.winfo_width.return_value = 1000
+        for rotation, exif, mirrored, expected in (
+            (0, 6, False, 'EXIF 90° clockwise'),
+            (0, 4, False, 'EXIF mirrored vertically'),
+            (0, 7, False, 'EXIF mirrored + 90° clockwise'),
+            (0, 1, False, '∡0'),
+            (0, 1, True, '∡0 · mirrored'),
+            (-90, 6, False, '∡-90'),
+        ):
+            with self.subTest(rotation=rotation, exif=exif), patch.object(m.tkFont, 'Font') as font:
+                font.return_value.measure.side_effect = len
+                d.getCurrentImageRotation = Mock(return_value=rotation)
+                d.currentImages = [{'exifOrientation': exif, 'manualMirror': mirrored}]
+                self.assertTrue(d.getCurrentImageText().startswith(f' {expected} ✓'))
 
     def test_people(self):
         m, d = self.m, self.d

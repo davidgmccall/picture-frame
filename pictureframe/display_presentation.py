@@ -125,6 +125,24 @@ def publish_canvas_image(canvas, info, x, y, anchor, photo_factory, *, clip=None
     info["canvasClip"] = clip
 
 
+_EXIF_TRANSFORMS = {
+    2: "mirrored horizontally",
+    3: "180°",
+    4: "mirrored vertically",
+    5: "mirrored + 90° counterclockwise",
+    6: "90° clockwise",
+    7: "mirrored + 90° clockwise",
+    8: "90° counterclockwise",
+}
+
+
+def photo_orientation_text(rotation, exif_orientation, mirrored=False):
+    """Describe the transform applied to the displayed image."""
+    if rotation == 0 and exif_orientation in _EXIF_TRANSFORMS:
+        return f"EXIF {_EXIF_TRANSFORMS[exif_orientation]}"
+    return f"∡{rotation} · mirrored" if mirrored else f"∡{rotation}"
+
+
 def photo_date_text(row, anniversary, today):
     """Format the catalog date shared by single-photo and collage badges."""
     try:
