@@ -22,6 +22,8 @@ Candidate for v2.6.0.
   that land on 0°.
 - Group the manual collage choices under **Animation → Force Collage** and
   add direct choices for four- and five-photo layouts.
+- Rename **Allow Repeats** to **Schedule** to reflect its brightness and
+  repeat-hour controls.
 
 ### Verification
 

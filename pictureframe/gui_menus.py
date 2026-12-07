@@ -240,7 +240,7 @@ def populate_and_bind(root, rootMenu, prog, resetRestartTS, printEvent, version)
 
     rootMenu.add_cascade(label="Image", menu=prog.getImageMenu(rootMenu))
 
-    rootMenu.add_cascade(label="Allow Repeats", menu=prog.getRepeatsMenu(rootMenu))
+    rootMenu.add_cascade(label="Schedule", menu=prog.getRepeatsMenu(rootMenu))
 
     rootMenu.add_cascade(label="People", menu=prog.getPeopleMenu(rootMenu))
 

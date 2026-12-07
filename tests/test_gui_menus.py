@@ -8,6 +8,7 @@ class MenuTests(unittest.TestCase):
         menu.side_effect = lambda *args, **kwargs: Mock()
         root, main, display, reset, event = [Mock() for _ in range(5)]
         gui_menus.populate_and_bind(root, main, display, reset, event, 'v2.2.0')
+        main.add_cascade.assert_any_call(label='Schedule', menu=display.getRepeatsMenu.return_value)
         bindings = dict(c.args for c in root.bind.call_args_list)
         for key, method in [('<space>', 'next'), ('<Delete>', 'prior'), ('<Home>', 'home'), ('<Escape>', 'quit')]:
             bindings[key](None)
