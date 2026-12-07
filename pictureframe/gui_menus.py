@@ -46,7 +46,7 @@ def getAnimationMenu(self, menu, resetRestartTS):
                                command=lambda: self.forceCollage(layout=FOUR_PHOTO_LAYOUT))
         force_menu.add_command(label="Five Photos",
                                command=lambda: self.forceCollage(layout=FIVE_PHOTO_LAYOUT))
-        force_menu.add_command(label="Random (Four or Five Photos)", command=self.forceCollage)
+        force_menu.add_command(label="Random Collage", command=self.forceCollage)
         self.animationMenu.add_cascade(label="Force Collage", menu=force_menu)
         self.animationMenu.add_command(command=self.toggleCollage)
         self.setAllowCollage(self.allowCollage)

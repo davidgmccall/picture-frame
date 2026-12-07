@@ -1164,6 +1164,7 @@ class Display():
             previous_force = self._forceCollage
             if self._retryThreePhotoStart:
                 self.collage = THREE_COLLAGE.copy()
+                self._forceCollage = False
             else:
                 self.collage, self._forceCollage = advance_slot(
                     self.collage, self._forceCollage, self.allowCollage,
@@ -1176,9 +1177,9 @@ class Display():
                 return False
             with self.varLock:
                 # The worker still owes us the first slot. Keep the same
-                # automatic choice while the display retries the load.
+                # random choice while the display retries the load.
                 self._retryThreePhotoStart = (
-                    not previous_force and previous_collage['count'] <= 0
+                    isinstance(previous_force, bool) and previous_collage['count'] <= 0
                     and self.collage == THREE_COLLAGE
                 )
                 self.collage = previous_collage

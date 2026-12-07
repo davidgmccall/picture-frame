@@ -110,7 +110,7 @@ class CollageSelectionTests(unittest.TestCase):
 
     def test_manual_collage_when_disabled(self):
         d, m = self.d, self.m
-        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=0) as rand:
+        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=2) as rand:
             d.forceCollage()
             d.setAnimation.assert_called_once_with(True)
             for count in (3, 2, 1, 0, -1):
@@ -118,8 +118,28 @@ class CollageSelectionTests(unittest.TestCase):
                 self.assertEqual(d.collage['count'], count)
                 self.assertEqual(d.viewDuration, 1 if count > 0 else 10)
             self.assertFalse(d.stepAnimation())
-            rand.assert_called_once_with(10)
+            rand.assert_called_once_with(4)
             self.assertFalse(d._forceCollage)
+
+    def test_random_collage_has_one_draw_for_each_size(self):
+        d, m = self.d, self.m
+        for draw, template in enumerate((TWO_COLLAGE, THREE_COLLAGE, FOUR_COLLAGE, FIVE_COLLAGE)):
+            with self.subTest(draw=draw), patch.object(m.secrets, 'randbelow', return_value=draw) as rand:
+                d.forceCollage()
+                self.assertTrue(d._advanceCollage())
+                self.assertEqual(d.collage, template)
+                rand.assert_called_once_with(4)
+
+    def test_random_three_photo_request_keeps_its_choice_while_loading(self):
+        d, m = self.d, self.m
+        d.getNextImage.side_effect = [False, True]
+        d.forceCollage()
+        with patch.object(m.secrets, 'randbelow', return_value=1) as rand:
+            self.assertFalse(d._advanceCollage())
+            self.assertTrue(d._advanceCollage())
+            self.assertEqual(d.collage, THREE_COLLAGE)
+            self.assertFalse(d._forceCollage)
+            rand.assert_called_once_with(4)
 
     def test_force_four_or_five_photos_directly_with_automatic_collages_off(self):
         d, m = self.d, self.m
@@ -133,7 +153,7 @@ class CollageSelectionTests(unittest.TestCase):
 
     def test_collage_templates_are_not_mutated(self):
         d, m = self.d, self.m
-        for template, draw in ((FOUR_COLLAGE, 0), (FIVE_COLLAGE, 5)):
+        for template, draw in ((FOUR_COLLAGE, 2), (FIVE_COLLAGE, 3)):
             with self.subTest(draw=draw), patch.object(d, 'allowCollage', False), patch.object(m.secrets, 'randbelow', return_value=draw):
                 original = template.copy()
                 d.forceCollage()
@@ -313,7 +333,7 @@ class CollageSelectionTests(unittest.TestCase):
     def test_five_image_collage_completes(self):
         d, m = self.d, self.m
         d.forceCollage()
-        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=5):
+        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=3):
             for count in (4, 3, 2, 1, 0, -1):
                 self.assertEqual(d.stepAnimation(), count >= 0)
                 self.assertEqual(d.collage['count'], count)
@@ -339,7 +359,7 @@ class CollageSelectionTests(unittest.TestCase):
     def test_pending_worker_does_not_skip_collage_slot(self):
         d, m = self.d, self.m
         d.forceCollage()
-        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=0):
+        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=2):
             d.imageThreadEvent.is_set.return_value = True
             self.assertTrue(d.stepAnimation())
             self.assertTrue(d._forceCollage)
@@ -360,7 +380,7 @@ class CollageSelectionTests(unittest.TestCase):
         d, m = self.d, self.m
         d.forceCollage()
         d.getNextImage.side_effect = [False, True, False, True]
-        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=0):
+        with patch.object(d, 'allowCollage', False), patch.object(m.time, 'time', return_value=100), patch.object(m.secrets, 'randbelow', return_value=2):
             self.assertTrue(d.stepAnimation())
             self.assertEqual(d.collage['count'], -1)
             self.assertTrue(d._forceCollage)

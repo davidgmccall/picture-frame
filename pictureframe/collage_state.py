@@ -17,6 +17,7 @@ MANUAL_LAYOUTS = {
     FOUR_PHOTO_LAYOUT: FOUR_COLLAGE,
     FIVE_PHOTO_LAYOUT: FIVE_COLLAGE,
 }
+RANDOM_COLLAGE_LAYOUTS = tuple(MANUAL_LAYOUTS.values())
 AUTOMATIC_LAYOUTS = (NO_COLLAGE, NO_COLLAGE, TWO_COLLAGE, THREE_COLLAGE, FOUR_COLLAGE, FIVE_COLLAGE)
 
 
@@ -30,8 +31,8 @@ def advance_slot(state, forced, allowed, randbelow, log):
         elif not forced:
             state = AUTOMATIC_LAYOUTS[randbelow(len(AUTOMATIC_LAYOUTS))].copy()
         else:
-            state = (FOUR_COLLAGE if randbelow(10) < 5 else FIVE_COLLAGE).copy()
-        if state['count'] > 0 or (state['count'] == 0 and not allowed):
+            state = RANDOM_COLLAGE_LAYOUTS[randbelow(len(RANDOM_COLLAGE_LAYOUTS))].copy()
+        if state['count'] >= 0:
             log("Collage selected: %s images (%s)", state['numImages'],
                 "manual" if forced else "automatic")
         forced = False

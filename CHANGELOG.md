@@ -6,7 +6,21 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Candidate for v2.6.0.
+Candidate for v2.6.1.
+
+### Changed
+
+- **Animation → Force Collage → Random Collage** gives each two-, three-,
+  four-, and five-photo layout a 25% chance. A three-photo draw is retained
+  while its photo selection runs in the background.
+
+### Verification
+
+- All 597 application tests passed with 100% statement and branch coverage.
+- Local Tk checks exercised all four random outcomes and each direct
+  collage menu choice. The RasPad physical-screen trial passed.
+
+## [2.6.0] - 2026-12-06
 
 ### Added
 
@@ -325,7 +339,8 @@ Initial public release.
   CI workflows and GitLab status badges.
 - MIT license.
 
-[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.5.3...main
+[Unreleased]: https://github.com/davidgmccall/picture-frame/compare/v2.6.0...main
+[2.6.0]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.6.0
 [2.5.3]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.3
 [2.5.2]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.2
 [2.5.1]: https://github.com/davidgmccall/picture-frame/releases/tag/v2.5.1
