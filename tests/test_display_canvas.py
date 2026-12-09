@@ -431,7 +431,7 @@ class CanvasTests(unittest.TestCase):
         with patch.object(m.Image,'open') as op:
             self.assertEqual(d.saveCanvasAsImage(),'/fake/mms/cur.jpg')
             d.canvas.postscript.assert_called_once_with(file='/fake/mms/cur.eps')
-            op.assert_called_once_with('/fake/web/cur.eps')
+            op.assert_called_once_with('/fake/mms/cur.eps')
             op.return_value.__enter__.return_value.thumbnail.assert_called_once_with((500,500))
             op.return_value.__enter__.return_value.save.assert_called_once_with('/fake/mms/cur.jpg')
             op.return_value.__exit__.assert_called_once_with(None, None, None)

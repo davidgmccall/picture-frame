@@ -16,7 +16,7 @@ class ExceptionReporter:
         self.notifications = OrderedDict()
 
     def report(self, error, *, logger, hostname, filename, additional=None,
-               notify=True, **notification_options):
+               notify=True, notification_key=None, **notification_options):
         if logger:
             if additional is not None:
                 logger.error(additional)
@@ -26,9 +26,10 @@ class ExceptionReporter:
         detail = '' if additional is None else f':{additional}'
         message = f'{hostname}:{filename}{detail}:' + ''.join(traceback.format_exception(error))
         now = time.monotonic()
-        if not self._notification_allowed(message, now):
+        key = message if notification_key is None else notification_key
+        if not self._notification_allowed(key, now):
             return
-        self._send_notification(message, now, error, logger, notification_options)
+        self._send_notification(message, now, error, logger, notification_options, key)
 
     def _notification_allowed(self, message, now):
         if not self.repeat_interval:
@@ -37,7 +38,7 @@ class ExceptionReporter:
             self.notifications.popitem(last=False)
         return message not in self.notifications and len(self.notifications) < self.NOTIFICATION_LIMIT
 
-    def _send_notification(self, message, now, error, logger, notification_options):
+    def _send_notification(self, message, now, error, logger, notification_options, key):
         try:
             push_notifications.push_message(message, **notification_options)
         except Exception:
@@ -45,7 +46,7 @@ class ExceptionReporter:
                 logger.exception('Unable to send exception notification')
         else:
             if self.repeat_interval:
-                self.notifications[message] = now
+                self.notifications[key] = now
             if self.deduplicate:
                 self.last_exception = error
 

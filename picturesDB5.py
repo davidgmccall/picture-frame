@@ -6,6 +6,7 @@
 
 import argparse
 import datetime
+import fcntl
 import glob
 import json
 import os
@@ -15,10 +16,11 @@ import shutil
 import signal
 import socket
 import sqlite3
+import hashlib
 import sys
 import threading
 import tempfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 import time
 from pictureframe import photo_metadata, photo_queries, photo_scanner
@@ -102,7 +104,16 @@ for _type in ("date", "datetime", "timestamp"):
     sqlite3.register_converter(_type, convert_datetime)
 
 
-_exception_reporter = ExceptionReporter()
+def _database_notification_interval():
+    """Read the optional process-local cooldown, using a safe default."""
+    try:
+        seconds = int(os.environ.get("PICTURE_FRAME_DB_NOTIFY_COOLDOWN", "300"))
+    except ValueError:
+        return 300
+    return seconds if 0 <= seconds <= 86400 else 300
+
+
+_exception_reporter = ExceptionReporter(deduplicate=True, repeat_interval=_database_notification_interval())
 display_handles_catalog_locks = ContextVar("display_handles_catalog_locks", default=False)
 
 
@@ -114,10 +125,36 @@ def is_catalog_locked(error):
     )
 
 
+def _gui_catalog_context():
+    """Only GUI callbacks need immediate access; workers may wait normally."""
+    return (display_handles_catalog_locks.get()
+            and threading.current_thread() is threading.main_thread())
+
+
+@contextmanager
+def _catalog_access():
+    """Do not wait for a worker holding the local catalog mutex on Tk."""
+    if not _database_lock.acquire(blocking=not _gui_catalog_context()):
+        error = sqlite3.OperationalError("photo catalog is busy in another thread")
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise error
+    try:
+        yield
+    finally:
+        _database_lock.release()
+
+
+def _catalog_connection(path):
+    """Keep implicit imports and backups off the GUI polling/navigation path."""
+    if _gui_catalog_context():
+        return Connection(path, timeout=0, copy=False, import_db=False)
+    return Connection(path)
+
+
 def check_catalog_readable(path):
     """Check whether a catalog read can proceed without adding a busy wait."""
     uri = pathlib.Path(path).absolute().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as connection:
+    with _catalog_access(), closing(sqlite3.connect(uri, uri=True, timeout=0)) as connection:
         connection.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
 
 
@@ -127,7 +164,9 @@ def log_exception(e, additional=None, push_over=True):
         return
     _exception_reporter.report(e, logger=logger, hostname=HOSTNAME,
                                filename=__file__, additional=additional,
-                               notify=push_over, app_token=os.environ.get("PUSHOVER_DB_APP_TOKEN") or None)
+                               notify=push_over,
+                               notification_key="catalog-lock" if is_catalog_locked(e) else None,
+                               app_token=os.environ.get("PUSHOVER_DB_APP_TOKEN") or None)
 
 
 class CursorWrapper:
@@ -319,14 +358,21 @@ class Connection:
 
     def backup(self):
         """Backup database"""
-        if IMPORT_DIR and HOSTNAME:
-            destination = os.path.join(IMPORT_DIR, HOSTNAME + os.path.basename(self.path))
-            with _database_lock, tempfile.TemporaryDirectory(prefix="picture-backup-", dir=IMPORT_DIR) as scratch:
-                backup_path = os.path.join(scratch, "backup.db")
-                with closing(sqlite3.connect(backup_path)) as bk:
-                    self.conn.backup(bk)
-                    _verify_integrity(bk)
-                shutil.move(backup_path, destination)
+        from pictureframe.sync_interlock import legacy_access
+        with legacy_access() as allowed:
+            if not allowed:
+                return
+            if IMPORT_DIR and HOSTNAME:
+                destination = os.path.join(IMPORT_DIR, HOSTNAME + os.path.basename(self.path))
+                with _database_lock, tempfile.TemporaryDirectory(prefix="picture-backup-", dir=None if _is_rclone_transfer(destination) else IMPORT_DIR) as scratch:
+                    backup_path = os.path.join(scratch, "backup.db")
+                    with closing(sqlite3.connect(backup_path)) as bk:
+                        self.conn.backup(bk)
+                        _normalize_transfer_snapshot(bk)
+                    if _is_rclone_transfer(destination):
+                        _publish_transfer_snapshot(backup_path, destination)
+                    else:
+                        shutil.move(backup_path, destination)
 
     def close(self):
         """Close database"""
@@ -337,31 +383,71 @@ class Connection:
             log_exception(e)
             raise
 
-    def select(self, query, params=None):
-        """Select query"""
+    @contextmanager
+    def _read_busy_timeout(self, limit_ms):
+        """Cap the SQLite busy handler for a read, restoring it before writes."""
+        if not isinstance(self.conn, sqlite3.Connection):
+            yield
+            return
+        with closing(self.conn.execute("PRAGMA busy_timeout")) as cursor:
+            previous = cursor.fetchone()[0]
+        if previous <= limit_ms:
+            yield
+            return
+        with closing(self.conn.execute(f"PRAGMA busy_timeout={limit_ms}")):
+            pass
         try:
-            cursor = self.conn.cursor()
-            wrapper = CursorWrapper(cursor)
-            try:
+            yield
+        finally:
+            with closing(self.conn.execute(f"PRAGMA busy_timeout={previous}")):
+                pass
+
+    def _read_once(self, query, params, method, limit_ms):
+        """Close failed cursors and materialized reads; transfer streaming ownership."""
+        cursor = None
+        try:
+            with self._read_busy_timeout(limit_ms):
+                cursor = self.conn.cursor()
+                wrapper = CursorWrapper(cursor)
                 wrapper.execute(query, params)
-            except BaseException:
-                cursor.close()
-                raise
+                if method is not None:
+                    return getattr(wrapper, method)()
+            cursor = None
             return wrapper
+        finally:
+            if cursor is not None:
+                cursor.close()
+
+    def _read(self, query, params, method=None):
+        """Retry only SQLite contention, never replay a read inside a transaction."""
+        gui = display_handles_catalog_locks.get()
+        attempts = 1 if gui else 4
+        limit_ms = 0 if gui else 250
+        try:
+            for attempt in range(attempts):
+                try:
+                    return self._read_once(query, params, method, limit_ms)
+                except sqlite3.OperationalError as error:
+                    if (attempt + 1 == attempts or not is_catalog_locked(error)
+                            or self.conn.in_transaction):
+                        raise
+                    time.sleep(0.05)
         # pylint: disable=broad-exception-caught
-        except Exception as e:
-            log_exception(e)
+        except Exception as error:
+            log_exception(error)
             raise
 
+    def select(self, query, params=None):
+        """Open a read cursor; iteration after return is not replayed."""
+        return self._read(query, params)
+
     def fetchall(self, query, params=None):
-        """Fetch all rows"""
-        with self.select(query, params) as cursor:
-            return cursor.fetchall()
+        """Materialize a read query, retrying before returning any rows."""
+        return self._read(query, params, "fetchall")
 
     def fetchone(self, query, params=None):
-        """Fetch one row"""
-        with self.select(query, params) as cursor:
-            return cursor.fetchone()
+        """Read one row, retrying before returning it."""
+        return self._read(query, params, "fetchone")
 
     def execute(self, query, params=None):
         """Execute query"""
@@ -369,6 +455,8 @@ class Connection:
 
     def commit(self, query=None, params=None, tries=60, *, many=False, statements=None):
         """Commit one statement or an atomic batch; retry only lock contention."""
+        if _gui_catalog_context():
+            tries = min(tries, 1)
         while tries > 0:
             started = False
             try:
@@ -432,30 +520,129 @@ def _local_import_path(conn_db, path):
 
 def merge_db(conn_db, import_db_filename, remove=True):
     """Merge import database"""
-    if os.path.isfile(import_db_filename):
-        if logger:
-            logger.info(f"merge_db({conn_db.path},{import_db_filename})")
-        with _database_lock:
-            with Connection(import_db_filename, import_db=False, copy=False) as imcon:
-                rows = [tuple(row[key] for key in (
-                    "path", "timestamp", "year", "month", "day", "rotation", "show",
-                    "rotation_mirror")) for row in imcon.fetchall("select * from pictures")]
-                rows = [(_local_import_path(conn_db, path), *fields) for path, *fields in rows]
-                conn_db.commit(
-                    """insert into pictures (path, timestamp, year, month, day, rotation, show, rotation_mirror)
+    from pictureframe.sync_interlock import legacy_access
+    with legacy_access() as allowed:
+        if not allowed:
+            return
+        if os.path.isfile(import_db_filename):
+            if logger:
+                logger.info(f"merge_db({conn_db.path},{import_db_filename})")
+            with _database_lock, _import_publication_lock(import_db_filename):
+                version = os.stat(import_db_filename)
+                with _local_snapshot_source(import_db_filename) as local, Connection(str(local), import_db=False, copy=False) as imcon:
+                    rows = [tuple(row[key] for key in (
+                        "path", "timestamp", "year", "month", "day", "rotation", "show",
+                        "rotation_mirror")) for row in imcon.fetchall("select * from pictures")]
+                    rows = [(_local_import_path(conn_db, path), *fields) for path, *fields in rows]
+                    conn_db.commit(
+                        """insert into pictures (path, timestamp, year, month, day, rotation, show, rotation_mirror)
                     values (?,?,?,?,?,?,?,?) on conflict (path)
                     do update set rotation=excluded.rotation, show=excluded.show,
                         rotation_mirror=CASE
                             WHEN excluded.rotation_mirror IS NULL AND excluded.rotation = pictures.rotation
                             THEN pictures.rotation_mirror ELSE excluded.rotation_mirror END""", rows, many=True)
-                conn_db.commit(
-                    "INSERT OR IGNORE INTO text_keeps(path) VALUES (?)",
-                    [(_local_import_path(conn_db, row["path"]),) for row in imcon.fetchall("SELECT path FROM text_keeps")],
-                    many=True,
-                )
-            conn_db.backup()
-            if remove:
-                os.remove(import_db_filename)
+                    conn_db.commit(
+                        "INSERT OR IGNORE INTO text_keeps(path) VALUES (?)",
+                        [(_local_import_path(conn_db, row["path"]),) for row in imcon.fetchall("SELECT path FROM text_keeps")],
+                        many=True,
+                    )
+                conn_db.backup()
+                if remove:
+                    current = os.stat(import_db_filename)
+                    if (version.st_size, version.st_mtime_ns, version.st_ino) != (current.st_size, current.st_mtime_ns, current.st_ino):
+                        raise OSError("Import changed during merge; retaining it for the next attempt")
+                    os.remove(import_db_filename)
+
+
+def _is_rclone_transfer(path):
+    """Recognize a Linux rclone mount, including paths reached via symlinks."""
+    resolved = pathlib.Path(path).resolve()
+    matches = []
+    with open('/proc/self/mountinfo', encoding='utf-8') as mounts:
+        for line in mounts:
+            left, right = line.rstrip().split(' - ', 1)
+            mount = pathlib.Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), left.split()[4]))
+            if resolved == mount or mount in resolved.parents:
+                matches.append((len(mount.parts), right.split()[0]))
+    return bool(matches and max(matches)[1] == 'fuse.rclone')
+
+
+def _reject_transfer_sidecars(path):
+    for suffix in ('-wal', '-shm', '-journal'):
+        if os.path.lexists(str(path) + suffix):
+            raise sqlite3.DatabaseError(f'Unexpected SQLite sidecar: {path}{suffix}')
+
+
+@contextmanager
+def _local_snapshot_source(path):
+    """Stage immutable rclone transfer files locally; never open SQLite on the mount."""
+    source = pathlib.Path(path).resolve(strict=True)
+    if not _is_rclone_transfer(source):
+        yield source
+        return
+    _reject_transfer_sidecars(source)
+    with tempfile.TemporaryDirectory(prefix='picture-download-') as scratch:
+        staged = pathlib.Path(scratch) / 'download.db'
+        # Byte transport is safe only for completed standalone transfer files,
+        # not active databases. Reject WAL headers before SQLite opens the copy.
+        before = source.stat()
+        shutil.copyfile(source, staged)
+        after = source.stat()
+        _reject_transfer_sidecars(source)
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns) or staged.stat().st_size != before.st_size:
+            raise OSError(f'Transfer changed during download: {source}')
+        with staged.open('rb') as stream:
+            header = stream.read(100)
+        if len(header) != 100 or header[:16] != b'SQLite format 3\x00' or header[18:20] != b'\x01\x01':
+            raise sqlite3.DatabaseError(f'Not a standalone DELETE transfer: {source}')
+        with closing(sqlite3.connect(staged.as_uri() + '?mode=ro', uri=True)) as conn:
+            _verify_integrity(conn)
+        yield staged
+
+
+@contextmanager
+def _import_publication_lock(path):
+    """Serialize cooperating publishers/consumers on this host, not on Dropbox."""
+    directory = pathlib.Path.home() / '.local/state/picture-frame/import-locks'
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = hashlib.sha256(os.fsencode(pathlib.Path(path).resolve())).hexdigest()
+    with open(directory / (key + '.lock'), 'a+b') as lock:
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        yield
+
+
+def _publish_transfer_snapshot(source, destination):
+    """Upload a complete, closed database under a private name, then rename."""
+    destination = pathlib.Path(destination)
+    _reject_transfer_sidecars(destination)
+    with tempfile.TemporaryDirectory(prefix='.picture-transfer-', dir=destination.parent) as scratch:
+        staged = pathlib.Path(scratch) / 'snapshot.part'
+        shutil.copyfile(source, staged)
+        _reject_transfer_sidecars(destination)
+        os.replace(staged, destination)
+
+
+def _stage_import_database(source, target):
+    """Use SQLite backup for existing metadata, including local WAL sources."""
+    with _local_snapshot_source(source) as local, closing(sqlite3.connect(local.as_uri() + '?mode=ro', uri=True, timeout=0)) as original, closing(sqlite3.connect(target)) as staged:
+        original.backup(staged, progress=_restore_busy, sleep=0)
+        _normalize_transfer_snapshot(staged)
+
+
+def _normalize_transfer_snapshot(connection):
+    """Make a private backup destination a self-contained DELETE database."""
+    mode = connection.execute("PRAGMA journal_mode=DELETE").fetchone()
+    if mode is None or mode[0].lower() != "delete":
+        raise sqlite3.DatabaseError("Unable to normalize transfer snapshot to DELETE journal mode")
+    _verify_integrity(connection)
 
 
 def _verify_integrity(connection):
@@ -464,102 +651,160 @@ def _verify_integrity(connection):
         raise sqlite3.DatabaseError("Database integrity check failed")
 
 
+def _validate_catalog_snapshot(target):
+    """Check the required catalog tables before publishing or restoring."""
+    target.execute("SELECT id, path, timestamp, year, month, day, rotation, show, lastShownTS FROM pictures LIMIT 0")
+    target.execute("SELECT id, name FROM grp_name LIMIT 0")
+    target.execute("SELECT id, name FROM person LIMIT 0")
+    target.execute("SELECT id, person_id, picture_id FROM people LIMIT 0")
+    target.execute("SELECT id, group_id, person_id FROM groups LIMIT 0")
+
+
+def _restore_busy(status, remaining, total):
+    """Abort SQLite's online backup retry loop on contention."""
+    if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        error = sqlite3.OperationalError("photo catalog restore is busy; retry the import later")
+        error.sqlite_errorcode = status
+        raise error
+
+
+def restore_catalog(from_path, to_path):
+    """Restore a validated snapshot in place; never replace an active catalog inode."""
+    source_path = pathlib.Path(from_path).resolve(strict=True)
+    destination = pathlib.Path(to_path).resolve(strict=True)
+    if source_path.samefile(destination):
+        raise ValueError("Cannot restore a catalog from itself")
+    # The scanner takes this same lock before opening its catalog. Acquire it
+    # before the local mutex, matching the scanner's lock order.
+    with scanner_process_lock(destination) as available:
+        if not available:
+            _restore_busy(sqlite3.SQLITE_BUSY, 0, 0)
+        token = display_handles_catalog_locks.set(True)
+        try:
+            with _catalog_access(), tempfile.TemporaryDirectory(prefix="picture-restore-") as scratch:
+                snapshot = os.path.join(scratch, "snapshot.db")
+                with _local_snapshot_source(source_path) as local, closing(sqlite3.connect(local.as_uri() + "?mode=ro", uri=True, timeout=0)) as source, closing(sqlite3.connect(snapshot)) as staged:
+                    source.backup(staged, progress=_restore_busy, sleep=0)
+                    _normalize_transfer_snapshot(staged)
+                    _validate_catalog_snapshot(staged)
+                    # mode=rw refuses to create a missing destination. SQLite
+                    # handles destination locking and atomic rollback itself.
+                    from pictureframe.sync_restore import restore_guard, restore_snapshot
+                    if _is_rclone_transfer(destination):
+                        raise ValueError("Restoration requires a local catalog")
+                    with restore_guard(destination), closing(sqlite3.connect(destination.as_uri() + "?mode=rw", uri=True, timeout=0)) as target:
+                        restore_snapshot(staged, target, progress=_restore_busy)
+        finally:
+            display_handles_catalog_locks.reset(token)
+
+
 def copy(from_path, to_path):
     """Copy file from / to paths"""
-    if logger:
-        logger.info(f"copy({from_path},{to_path})")
-    with _database_lock:
-        try:
-            with tempfile.TemporaryDirectory(prefix="picture-copy-", dir=os.path.dirname(os.path.abspath(to_path))) as scratch:
-                snapshot = os.path.join(scratch, "snapshot.db")
-                uri = pathlib.Path(from_path).resolve().as_uri() + "?mode=ro"
-                with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(snapshot)) as target:
-                    source.backup(target)
-                    _verify_integrity(target)
-                    target.execute("SELECT id, path, timestamp, year, month, day, rotation, show, lastShownTS FROM pictures LIMIT 0")
-                    target.execute("SELECT id, name FROM grp_name LIMIT 0")
-                    target.execute("SELECT id, name FROM person LIMIT 0")
-                    target.execute("SELECT id, person_id, picture_id FROM people LIMIT 0")
-                    target.execute("SELECT id, group_id, person_id FROM groups LIMIT 0")
-                os.replace(snapshot, to_path)
-        except (OSError, sqlite3.Error) as exc:
-            error = exc
-        else:
-            return
-    log_exception(error, additional=f"unable to copy '{from_path}' to '{to_path}'")
+    from pictureframe.sync_interlock import require_legacy
+    with require_legacy():
+        if logger:
+            logger.info(f"copy({from_path},{to_path})")
+        with _database_lock:
+            try:
+                with tempfile.TemporaryDirectory(prefix="picture-copy-", dir=None if _is_rclone_transfer(to_path) else os.path.dirname(os.path.abspath(to_path))) as scratch:
+                    snapshot = os.path.join(scratch, "snapshot.db")
+                    with _local_snapshot_source(from_path) as local, closing(sqlite3.connect(local.as_uri() + "?mode=ro", uri=True)) as source, closing(sqlite3.connect(snapshot)) as target:
+                        source.backup(target)
+                        _normalize_transfer_snapshot(target)
+                        _validate_catalog_snapshot(target)
+                    if _is_rclone_transfer(to_path):
+                        _publish_transfer_snapshot(snapshot, to_path)
+                    else:
+                        os.replace(snapshot, to_path)
+            except (OSError, sqlite3.Error) as exc:
+                error = exc
+            else:
+                return
+        log_exception(error, additional=f"unable to copy '{from_path}' to '{to_path}'")
 
 
 def update_import_dbs(import_dir, file_tuple, row, *, keep_only=False):
     """Update import databases"""
-    if logger:
-        logger.info(f"update_import_dbs({import_dir},{file_tuple})")
+    from pictureframe.sync_interlock import legacy_access
+    with legacy_access() as allowed:
+        if not allowed:
+            return
+        if logger:
+            logger.info(f"update_import_dbs({import_dir},{file_tuple})")
 
-    def thread_func():
-        catalog_suffix = "".join(file_tuple)
-        for catalog in glob.glob(os.path.join(import_dir, "*" + glob.escape(catalog_suffix))):
-            if THREAD_QUIT:
-                break
-            name = os.path.basename(catalog)
-            if name.removesuffix(catalog_suffix).removesuffix(".") == HOSTNAME:
-                continue
-            stem, extension = os.path.splitext(catalog)
-            base, suffix = os.path.splitext(stem)
-            import_db = (base if suffix else stem) + ".import" + extension
-            if logger:
-                logger.info(f"update_import_dbs: {import_db}")
-            try:
-                with _database_lock:
+        def thread_func():
+            from pictureframe.sync_interlock import legacy_access
+            with legacy_access() as allowed:
+                if not allowed:
+                    return
+                catalog_suffix = "".join(file_tuple)
+                for catalog in glob.glob(os.path.join(import_dir, "*" + glob.escape(catalog_suffix))):
                     if THREAD_QUIT:
                         break
-                    with tempfile.TemporaryDirectory(prefix="picture-import-") as scratch:
-                        tmp_cp_db = os.path.join(scratch, "import.db")
-                        if os.path.exists(import_db):
-                            shutil.copyfile(import_db, tmp_cp_db)
-                        with Connection(tmp_cp_db, import_db=False, copy=False) as conn:
-                            if keep_only:
-                                conn.execute("INSERT OR IGNORE INTO text_keeps(path) VALUES (?)", (row["path"],))
-                            else:
-                                conn.execute(
-                                    (
-                                        "insert or replace into pictures "
-                                        "(path, timestamp, year, month, day, rotation, show, rotation_mirror) "
-                                        "values (?, ?, ?, ?, ?, ?, ?, ?)"
-                                    ),
-                                    (
-                                        row["path"],
-                                        row["timestamp"],
-                                        row["year"],
-                                        row["month"],
-                                        row["day"],
-                                        row["rotation"],
-                                        row["show"],
-                                        row["rotation_mirror"] if "rotation_mirror" in row.keys() else None,
-                                    ),
-                                )
-                        shutil.move(tmp_cp_db, import_db)
-                time.sleep(0.01)
-            except Exception as e:
-                log_exception(e, additional=import_db, push_over=False)
+                    name = os.path.basename(catalog)
+                    if name.removesuffix(catalog_suffix).removesuffix(".") == HOSTNAME:
+                        continue
+                    stem, extension = os.path.splitext(catalog)
+                    base, suffix = os.path.splitext(stem)
+                    import_db = (base if suffix else stem) + ".import" + extension
+                    if logger:
+                        logger.info(f"update_import_dbs: {import_db}")
+                    try:
+                        with _database_lock, _import_publication_lock(import_db):
+                            if THREAD_QUIT:
+                                break
+                            with tempfile.TemporaryDirectory(prefix="picture-import-") as scratch:
+                                tmp_cp_db = os.path.join(scratch, "import.db")
+                                if os.path.exists(import_db):
+                                    _stage_import_database(import_db, tmp_cp_db)
+                                with Connection(tmp_cp_db, import_db=False, copy=False) as conn:
+                                    if keep_only:
+                                        conn.execute("INSERT OR IGNORE INTO text_keeps(path) VALUES (?)", (row["path"],))
+                                    else:
+                                        conn.execute(
+                                            (
+                                                "insert or replace into pictures "
+                                                "(path, timestamp, year, month, day, rotation, show, rotation_mirror) "
+                                                "values (?, ?, ?, ?, ?, ?, ?, ?)"
+                                            ),
+                                            (
+                                                row["path"],
+                                                row["timestamp"],
+                                                row["year"],
+                                                row["month"],
+                                                row["day"],
+                                                row["rotation"],
+                                                row["show"],
+                                                row["rotation_mirror"] if "rotation_mirror" in row.keys() else None,
+                                            ),
+                                        )
+                                with closing(sqlite3.connect(tmp_cp_db)) as completed:
+                                    _normalize_transfer_snapshot(completed)
+                                    _validate_catalog_snapshot(completed)
+                                _publish_transfer_snapshot(tmp_cp_db, import_db)
+                        time.sleep(0.01)
+                    except Exception as e:
+                        log_exception(e, additional=import_db, push_over=False)
 
-    def tracked_worker():
-        try:
-            thread_func()
-        finally:
-            with _import_workers_lock:
-                _import_workers.discard(threading.current_thread())
+        def tracked_worker():
+            try:
+                thread_func()
+            finally:
+                with _import_workers_lock:
+                    _import_workers.discard(threading.current_thread())
 
-    with _import_workers_lock:
-        if THREAD_QUIT:
-            return
-        the_thread = threading.Thread(name="update_import_dbs", target=tracked_worker, args=())
-        the_thread.daemon = True
-        _import_workers.add(the_thread)
-        try:
-            the_thread.start()
-        except BaseException:
-            _import_workers.discard(the_thread)
-            raise
-    return the_thread
+        with _import_workers_lock:
+            if THREAD_QUIT:
+                return
+            the_thread = threading.Thread(name="update_import_dbs", target=tracked_worker, args=())
+            the_thread.daemon = True
+            _import_workers.add(the_thread)
+            try:
+                the_thread.start()
+            except BaseException:
+                _import_workers.discard(the_thread)
+                raise
+        return the_thread
 
 
 def join_import_workers(timeout=0.25):
@@ -577,9 +822,9 @@ def join_import_workers(timeout=0.25):
 
 def _run_locked(path, operation):
     """Run an operation with the shared connection, lock and error policy."""
-    with _database_lock:
+    with _catalog_access():
         try:
-            with Connection(path) as condb:
+            with _catalog_connection(path) as condb:
                 return operation(condb)
         except Exception as e:
             log_exception(e)
@@ -675,37 +920,75 @@ def update_last_shown_ts(path, pict_id, last_shown_ts):
 
 def update_rotation(path, pict_id, rotation):
     """Update rotation picture info."""
-    return _update_picture(path, pict_id, "update pictures set rotation = ? where id = ?;", rotation)
+    from pictureframe.sync_interlock import require_legacy
+    with require_legacy():
+        return _update_picture(path, pict_id, "update pictures set rotation = ? where id = ?;", rotation)
 
 
-def update_manual_rotation(path, pict_id, rotation, mirrored):
+def metadata_sync_settings(section, hostname, path):
+    """Resolve the optional application synchronization route."""
+    from pictureframe.sync_edits import application_settings
+    return application_settings(section, hostname, path)
+
+
+def _sync_metadata_edit(path, pict_id, sync_settings, operation, *values):
+    """No implicit legacy import, backup or remote SQLite on the edit path."""
+    from pictureframe.sync_edits import edit_picture
+    with _catalog_access():
+        try:
+            if _is_rclone_transfer(path):
+                raise ValueError('Synchronization catalog must be local')
+            uri = pathlib.Path(path).absolute().as_uri() + "?mode=rw"
+            timeout = 0 if _gui_catalog_context() else 0.25
+            with closing(sqlite3.connect(uri, uri=True, timeout=timeout,
+                    detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES)) as conn:
+                conn.row_factory = sqlite3.Row
+                return edit_picture(conn, sync_settings, pict_id, operation, *values)
+        except Exception as e:
+            log_exception(e)
+            raise
+
+
+def update_manual_rotation(path, pict_id, rotation, mirrored, *, sync_settings=None):
     """Save a rotation relative to raw pixels, including an explicit zero."""
-    return _update_picture(
-        path, pict_id, "update pictures set rotation = ?, rotation_mirror = ? where id = ?;",
-        rotation, int(mirrored),
-    )
-
-
-def update_show(path, pict_id, show):
-    """Update show picture info."""
-    return _update_picture(path, pict_id, "update pictures set show = ? where id = ?;", show)
-
-
-def keep_text_photo(path, pict_id):
-    """Save a Keep decision only for a photo currently in the OCR review queue."""
-    def keep(conn):
-        row = conn.fetchone(
-            "SELECT path FROM pictures WHERE id=? AND show=1 AND " + photo_queries.TEXT_SKIPPED, (pict_id,)
+    if sync_settings is not None:
+        return _sync_metadata_edit(path, pict_id, sync_settings, "manual_rotation", rotation, mirrored)
+    from pictureframe.sync_interlock import require_legacy
+    with require_legacy():
+        return _update_picture(
+            path, pict_id, "update pictures set rotation = ?, rotation_mirror = ? where id = ?;",
+            rotation, int(mirrored),
         )
-        if row is not None:
-            conn.execute("INSERT OR IGNORE INTO text_keeps(path) VALUES (?)", (row["path"],))
-        return row
-    return _run_locked(path, keep)
+
+
+def update_show(path, pict_id, show, *, sync_settings=None):
+    """Update show picture info."""
+    if sync_settings is not None:
+        return _sync_metadata_edit(path, pict_id, sync_settings, "show", show)
+    from pictureframe.sync_interlock import require_legacy
+    with require_legacy():
+        return _update_picture(path, pict_id, "update pictures set show = ? where id = ?;", show)
+
+
+def keep_text_photo(path, pict_id, *, sync_settings=None):
+    """Save a Keep decision only for a photo currently in the OCR review queue."""
+    if sync_settings is not None:
+        return _sync_metadata_edit(path, pict_id, sync_settings, "keep_text")
+    from pictureframe.sync_interlock import require_legacy
+    with require_legacy():
+        def keep(conn):
+            row = conn.fetchone(
+                "SELECT path FROM pictures WHERE id=? AND show=1 AND " + photo_queries.TEXT_SKIPPED, (pict_id,)
+            )
+            if row is not None:
+                conn.execute("INSERT OR IGNORE INTO text_keeps(path) VALUES (?)", (row["path"],))
+            return row
+        return _run_locked(path, keep)
 
 
 def remove_missing_picture(path, picture_path):
     """Remove picture records and their people associations atomically."""
-    with _database_lock, Connection(path) as condb:
+    with _catalog_access(), _catalog_connection(path) as condb:
         condb.commit(statements=(
             ("delete from people where picture_id in (select id from pictures where path = ?)", (picture_path,)),
             ("delete from pictures where path = ?", (picture_path,)),
@@ -1026,10 +1309,22 @@ def scan_photo_faces(frame_db, local_dir, model, limit=96):
         return scan_face_batch(connection, local_dir, model, limit, _dimension_file_stamp)
 
 
+@contextmanager
+def scanner_process_lock(path):
+    """Keep one scanner per canonical catalog path on this host."""
+    lock_path = str(pathlib.Path(path).resolve()) + ".scan.lock"
+    # Leave the inode in place: unlinking a held lock permits a second owner.
+    with open(lock_path, "a+b") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
 def main():
     """Main for picture frame"""
-    global logger
-    global IMPORT_DIR
 
     if file_to_dict is None:
         print("Picture scanning unavailable: install Python XMP Toolkit and libexempi.", file=sys.stderr)
@@ -1042,6 +1337,17 @@ def main():
         sys.exit(str(exc))
 
     settings = config[HOSTNAME]
+    with scanner_process_lock(settings["FRAME_DB"]) as acquired:
+        if not acquired:
+            print(f"Skipping picture scan: another scanner holds {settings['FRAME_DB']}", file=sys.stderr)
+            return 0
+        return _scan_catalog(settings, name_rules)
+
+
+def _scan_catalog(settings, name_rules):
+    """Run the scheduled scan while its process lock is held."""
+    global logger
+    global IMPORT_DIR
     also_stdout = settings["ALSO_STDOUT"]
     db_log_file = settings["DB_LOG_FILE"]
     db_load_old_json = settings["DB_LOAD_OLD_JSON"]

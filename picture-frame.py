@@ -496,6 +496,8 @@ class Display():
             self.imageThread = application_lifecycle.start_worker("determineNextImage", self.determineNextImage)
         if self.exportThread is None:
             self.exportThread = application_lifecycle.start_worker("exportDB", self.exportDB)
+        from pictureframe.sync_worker import start_application_worker
+        start_application_worker(self, settings, HOSTNAME, FRAME_DB, logger)
 
     def haveCurrentImage(self):
         return len(self.currentImages)>0 and self.currentImages[-1]["original"] is not None
@@ -693,20 +695,28 @@ class Display():
 
     @resetTS
     def importDB(self):
-        try:
-            importDB = os.path.join(IMPORT_DIR,HOSTNAME+os.path.basename(FRAME_DB))
-            if os.path.exists(importDB):
-                picturesDB5.copy(importDB,FRAME_DB)
-        except Exception as e:
-            logException(e)
+        from pictureframe.sync_interlock import legacy_access
+        with legacy_access() as allowed:
+            if not allowed:
+                return
+            try:
+                importDB = os.path.join(IMPORT_DIR,HOSTNAME+os.path.basename(FRAME_DB))
+                if os.path.exists(importDB):
+                    picturesDB5.restore_catalog(importDB,FRAME_DB)
+            except Exception as e:
+                logException(e)
 
     @resetTS
     def exportDB(self):
-        try:
-            exportDB = os.path.join(IMPORT_DIR,HOSTNAME+os.path.basename(FRAME_DB))
-            picturesDB5.copy(FRAME_DB,exportDB)
-        except Exception as e:
-            logException(e)
+        from pictureframe.sync_interlock import legacy_access
+        with legacy_access() as allowed:
+            if not allowed:
+                return
+            try:
+                exportDB = os.path.join(IMPORT_DIR,HOSTNAME+os.path.basename(FRAME_DB))
+                picturesDB5.copy(FRAME_DB,exportDB)
+            except Exception as e:
+                logException(e)
 
     def _stop_display(self, message, *, command=None, quit_gui=True):
         # Check authorization before changing worker or GUI state. Do not hold
@@ -738,6 +748,8 @@ class Display():
         if quit_gui:
             actions.extend(((False, lambda: application_lifecycle.cancel_poll(self)),
                             (False, self.root.quit)))
+        from pictureframe.sync_worker import stop_application_worker
+        actions.append((False, lambda: stop_application_worker(self)))
         actions.append((True, lambda: application_lifecycle.join_workers(self)))
         actions.append((True, lambda: picturesDB5.join_import_workers()))
         if START_WEBSERVER:
@@ -1164,13 +1176,24 @@ class Display():
             self._catalog_busy_alerted = True
             logException(error, additional="Photo catalog still busy after 30 seconds")
 
+    def _catalogDisplayAction(self, action):
+        """Let independent display work proceed when one catalog action is busy."""
+        try:
+            return action()
+        except Exception as error:
+            if not picturesDB5.is_catalog_locked(error):
+                raise
+            self._reportCatalogLock(error)
+            return None
+
     def _pollDisplayUpdates(self):
-        if self.animate :
-            self.redraw()
+        if self.animate:
+            self._catalogDisplayAction(self.redraw)
 
         now = time.time()
         if self.imageNameFrame and self.imageNameLabel:
-            self._setLabelText(self.imageNameLabel, self.getCurrentImageText())
+            self._catalogDisplayAction(
+                lambda: self._setLabelText(self.imageNameLabel, self.getCurrentImageText()))
 
         _runtime_health.sample(logger)
         _worker_health.sample(getattr(self, "imageThread", None), logger)
@@ -1197,7 +1220,14 @@ class Display():
                     self.collage, self._forceCollage, self.allowCollage,
                     secrets.randbelow, logger.info)
 
-        if self.getNextImage() is False:
+        try:
+            loaded = self.getNextImage()
+        except Exception as error:
+            if not picturesDB5.is_catalog_locked(error):
+                raise
+            self._reportCatalogLock(error)
+            loaded = False
+        if loaded is False:
             if self._threePhotoRows == []:
                 self.cancelCollage()
                 self.viewStartTS = time.time()
@@ -1276,8 +1306,14 @@ class Display():
             self.paint()
 
         self.writeToWebServer(f"b:showState={self.isCurrentImageShown()}\n")
-        self.writeToWebServer(f"i:index={self.getCurrentImageIndex()}\n")
-        self.writeToWebServer(f"i:length={self.get_num_displayed()}\n")
+        try:
+            self.writeToWebServer(f"i:index={self.getCurrentImageIndex()}\n")
+            self.writeToWebServer(f"i:length={self.get_num_displayed()}\n")
+        except Exception as error:
+            if not picturesDB5.is_catalog_locked(error):
+                raise
+            # The image is already accepted; a stale count must not undo it.
+            self._reportCatalogLock(error)
         return True
 
     def getNextImage(self):
@@ -1319,8 +1355,15 @@ class Display():
             if not self._threePhotoRows:
                 return False
             row = self._threePhotoRows[0]
+        previous = self.getCurrentImageData()
+        previous_anniversary = self.isShowingThisDay()
         self.setCurrentImageData(row, False)
-        self.update_last_shown_ts(datetime.now())
+        try:
+            self.update_last_shown_ts(datetime.now())
+        except Exception as error:
+            if picturesDB5.is_catalog_locked(error):
+                self.setCurrentImageData(previous, previous_anniversary)
+            raise
         if not self.showCurrentImage():
             with self.varLock:
                 self._threePhotoRows = None
@@ -1390,6 +1433,7 @@ class Display():
             _worker_health.heartbeat()
             now = datetime.now()
             older = now - timedelta(hours=3)
+            token = picturesDB5.display_handles_catalog_locks.set(True)
             try:
                 with self.varLock:
                     request = self._threePhotoRequest
@@ -1408,7 +1452,12 @@ class Display():
                     retry_delay = 0.1
                     continue
             except Exception as e:
-                logException(e)
+                if picturesDB5.is_catalog_locked(e):
+                    self._dispatchGui(lambda error=e: self._reportCatalogLock(error))
+                else:
+                    logException(e)
+            finally:
+                picturesDB5.display_handles_catalog_locks.reset(token)
             # Back off on empty selections and errors, but wake immediately on shutdown.
             if self.workerStopEvent.wait(retry_delay):
                 break
@@ -1438,9 +1487,16 @@ class Display():
 
     def copyNextToCurrentData(self):
         with self.varLock:
+            previous = getattr(self, "currentImageData", None)
+            previous_anniversary = getattr(self, "showingThisDay", False)
             self.currentImageData = self.nextImageData
             self.showingThisDay   = self.nextShowingThisDay
-        self.update_last_shown_ts(datetime.now())
+        try:
+            self.update_last_shown_ts(datetime.now())
+        except Exception as error:
+            if picturesDB5.is_catalog_locked(error):
+                self.setCurrentImageData(previous, previous_anniversary)
+            raise
 
     def update_last_shown_ts(self,now):
         row = self.getCurrentImageData()
@@ -1708,8 +1764,13 @@ class Display():
     def toggleShow(self):
         logger.debug("toggleShow")
         row = self.getCurrentImageData()
-        updated = picturesDB5.update_show(FRAME_DB, row["id"], not row["show"])
-        self._applyImageUpdate(updated)
+        sync = picturesDB5.metadata_sync_settings(settings, HOSTNAME, FRAME_DB)
+        if sync is None:
+            updated = picturesDB5.update_show(FRAME_DB, row["id"], not row["show"])
+            self._applyImageUpdate(updated)
+        else:
+            updated = picturesDB5.update_show(FRAME_DB, row["id"], not row["show"], sync_settings=sync)
+            self._applyImageUpdate(updated, publish_legacy=False)
         self.writeToWebServer(f"b:showState={updated['show']}\n")
 
     @resetTS
@@ -1730,8 +1791,12 @@ class Display():
     def keepTextPhoto(self):
         row = self.getCurrentImageData()
         if picturesDB5.is_in_text_review() and row is not None:
-            kept = picturesDB5.keep_text_photo(FRAME_DB, row["id"])
-            if kept is not None and IMPORT_DIR and settings.get("SYNC_TEXT_KEEPS", True):
+            sync = picturesDB5.metadata_sync_settings(settings, HOSTNAME, FRAME_DB)
+            if sync is not None and settings.get("SYNC_TEXT_KEEPS", True):
+                kept = picturesDB5.keep_text_photo(FRAME_DB, row["id"], sync_settings=sync)
+            else:
+                kept = picturesDB5.keep_text_photo(FRAME_DB, row["id"])
+            if sync is None and kept is not None and IMPORT_DIR and settings.get("SYNC_TEXT_KEEPS", True):
                 picturesDB5.update_import_dbs(
                     IMPORT_DIR, os.path.splitext(os.path.basename(FRAME_DB)), kept, keep_only=True
                 )
@@ -1740,20 +1805,26 @@ class Display():
             showinfo("Keep in Slideshow", "Open Review Text-Only Photos to choose a photo.", parent=self.root)
 
     def _showTextReviewPhoto(self):
-        if not self._navigate("home"):
+        if not self._navigate("home") and getattr(self, "_catalog_busy_since", None) is None:
             showinfo("Review Text-Only Photos", "No more text-only photos to review.", parent=self.root)
 
     def _setRotation(self, rotation, mirrored):
         row = self.getCurrentImageData()
-        updated = picturesDB5.update_manual_rotation(FRAME_DB, row["id"], rotation, mirrored)
-        self._applyImageUpdate(updated)
+        sync = picturesDB5.metadata_sync_settings(settings, HOSTNAME, FRAME_DB)
+        if sync is None:
+            updated = picturesDB5.update_manual_rotation(FRAME_DB, row["id"], rotation, mirrored)
+            self._applyImageUpdate(updated)
+        else:
+            updated = picturesDB5.update_manual_rotation(FRAME_DB, row["id"], rotation, mirrored, sync_settings=sync)
+            self._applyImageUpdate(updated, publish_legacy=False)
 
-    def _applyImageUpdate(self, updated):
+    def _applyImageUpdate(self, updated, *, publish_legacy=True):
         with self.varLock:
             self.currentImageData = updated
         self.showCurrentImage()
-        picturesDB5.update_import_dbs(IMPORT_DIR,
-                                     os.path.splitext(os.path.basename(FRAME_DB)), updated)
+        if publish_legacy:
+            picturesDB5.update_import_dbs(IMPORT_DIR,
+                                         os.path.splitext(os.path.basename(FRAME_DB)), updated)
 
     def _rotateBy(self, degrees):
         rotation = self.currentImageData["rotation"]
@@ -1776,6 +1847,19 @@ class Display():
         self._rotateBy(180)
 
     def _navigate(self, direction):
+        """Manual navigation is nonblocking; do not replay user commands."""
+        token = picturesDB5.display_handles_catalog_locks.set(True)
+        try:
+            return self._navigate_catalog(direction)
+        except Exception as error:
+            if not picturesDB5.is_catalog_locked(error):
+                raise
+            self._reportCatalogLock(error)
+            return False
+        finally:
+            picturesDB5.display_handles_catalog_locks.reset(token)
+
+    def _navigate_catalog(self, direction):
         cur = self.getCurrentImageData()
         if cur is None and direction in ("prior", "next"):
             logger.debug("%s: no current picture", direction)
@@ -2018,7 +2102,7 @@ class Display():
         fileName=MMS_DIR+"cur.jpg"
         if self.collage['count']  >= 0:
             self.canvas.postscript(file = MMS_DIR+"cur.eps")
-            with Image.open(WEB_DIR+"cur.eps") as jpg:
+            with Image.open(MMS_DIR+"cur.eps") as jpg:
                 jpg.thumbnail((500,500))
                 jpg.save(fileName)
         else:

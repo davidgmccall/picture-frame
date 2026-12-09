@@ -203,7 +203,7 @@ class DatabaseProcessingTests(unittest.TestCase):
         with db.Connection(str(target), copy=False, import_db=False):
             pass
         original = target.read_bytes()
-        with patch.object(db.threading, 'Thread') as thread, patch.object(db.shutil, 'copyfile', side_effect=OSError('failure')) as copy:
+        with patch.object(db.threading, 'Thread') as thread, patch.object(db, '_stage_import_database', side_effect=OSError('failure')) as copy:
             db.update_import_dbs(str(self.root), ('pictures', '.db'), {})
             thread.call_args.kwargs['target']()
             self.assertFalse(Path(copy.call_args.args[1]).parent.exists())

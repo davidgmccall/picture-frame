@@ -16,6 +16,14 @@ COLOR_BACKGROUND = True
 DEBUG = False
 DEFAULT_HOME_TODAY = False
 IMPORT_DIR = None
+; Dormant immutable synchronization protocol (do not enable until migration).
+SYNC_ENABLED = False
+; Explicit roster including this host: [["my-frame", "frame.db"], ["other-frame", "frame.db"]]
+SYNC_HOSTS = []
+; Absolute path in the shared rclone mount; no network discovery of hosts.
+SYNC_TRANSFER_DIR = None
+SYNC_RETRY_SECONDS = 30
+SYNC_BATCH_SIZE = 32
 ; Minimum information-pane width in pixels; None uses automatic sizing (at least 200).
 INFO_PANE_WIDTH = None
 FRAME_DB = ${HOME}/.local/share/picture-frame/frame.db

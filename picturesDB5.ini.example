@@ -9,6 +9,14 @@ EXCLUDE_FILE = ${HOME}/.local/share/picture-frame/exclude.txt
 FRAME_DB = ${HOME}/.local/share/picture-frame/frame.db
 FRAME_FILE = ${HOME}/.local/share/picture-frame/legacy.json
 IMPORT_DIR = None
+; Dormant immutable synchronization protocol (do not enable until migration).
+SYNC_ENABLED = False
+; Explicit roster including this host: [["my-frame", "frame.db"], ["other-frame", "frame.db"]]
+SYNC_HOSTS = []
+; Absolute path in the shared rclone mount; no network discovery of hosts.
+SYNC_TRANSFER_DIR = None
+SYNC_RETRY_SECONDS = 30
+SYNC_BATCH_SIZE = 32
 LOCAL_DIR = ${HOME}/Pictures/picture-frame/
 STARTEND = False
 SCAN_EXTS = [ ".png", ".PNG", ".jpg", ".JPG", ".jpeg", ".JPEG" ]
