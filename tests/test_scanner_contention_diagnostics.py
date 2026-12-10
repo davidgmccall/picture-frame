@@ -121,10 +121,10 @@ class ContentionDiagnosticsTests(unittest.TestCase):
                     self.assertEqual(result['applied'], 0)
         diag.report('six idle/duplicate cycles')
         self.assertEqual(diag.calls['reconcile'], 6)
-        self.assertEqual(diag.transactions['reconcile'], 6)
+        self.assertEqual(diag.transactions['reconcile'], 0)
         self.assertEqual(diag.calls['consume_message'], 3)
-        self.assertEqual(diag.transactions['consume_message'], 3)
-        self.assertGreaterEqual(diag.transactions['deliver_pending'], 3)
+        self.assertEqual(diag.transactions['consume_message'], 0)
+        self.assertEqual(diag.transactions['deliver_pending'], 0)
         case.integrity(case.catalog); case.integrity(peer)
 
     def test_actual_busy_error_classification(self):
@@ -133,6 +133,9 @@ class ContentionDiagnosticsTests(unittest.TestCase):
         case.setUp()
         case.seed(case.catalog, 2)
         worker = case.worker(case.catalog, 'a')
+        # Force a real registry change; an unchanged roster now reads through a reserved writer.
+        with closing(sqlite3.connect(case.catalog)) as conn, conn:
+            conn.execute("DELETE FROM sync_host_registry WHERE hostname='b'")
         diag = Diagnostics()
         with closing(sqlite3.connect(case.catalog)) as blocker, ExitStack() as stack:
             blocker.execute('BEGIN IMMEDIATE')

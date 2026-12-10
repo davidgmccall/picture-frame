@@ -47,6 +47,16 @@ def consume_message(connection, data, *, recipient, catalog):
         raise ValueError('Connection is not the addressed file-backed catalog')
     digest = hashlib.sha256(data).hexdigest()
     key = (recipient, catalog, body['id'])
+    # Receipts are immutable and retained across guarded catalog restores.
+    # An exact committed receipt needs no write lock; the slow path rechecks
+    # after BEGIN IMMEDIATE in case another consumer committed meanwhile.
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_message_receipts'").fetchone():
+        receipt = connection.execute('''SELECT sha256 FROM sync_message_receipts
+            WHERE recipient=? AND catalog=? AND message_id=?''', key).fetchone()
+        if receipt is not None:
+            if receipt[0] != digest:
+                raise MessageConflict('Message ID reused with different content')
+            return DUPLICATE
     connection.execute('BEGIN IMMEDIATE')
     try:
         connection.execute('''CREATE TABLE IF NOT EXISTS sync_message_receipts (

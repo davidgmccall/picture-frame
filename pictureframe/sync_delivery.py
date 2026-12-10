@@ -158,6 +158,11 @@ def deliver_pending(connection, directory, *, sender, limit=32):
     result = dict(published=0, acknowledged=0, errors={})
     if not _has_table(connection, 'sync_message_outbox'):
         return result
+    # No pending work is a read-only observation, not a reservation. A new
+    # enqueue after this check will be discovered on the next worker cycle.
+    if connection.execute('''SELECT 1 FROM sync_message_outbox
+            WHERE sender=? AND acknowledged=0 LIMIT 1''', (sender,)).fetchone() is None:
+        return result
     with _transaction(connection):
         batch = connection.execute('''SELECT message_id,data FROM sync_message_outbox
             WHERE sender=? AND acknowledged=0 ORDER BY attempts,rowid LIMIT ?''', (sender, limit)).fetchall()

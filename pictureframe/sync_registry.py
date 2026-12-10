@@ -110,6 +110,21 @@ def reconcile(connection, settings):
     Caller must ensure the connection is local and has a bounded busy timeout.
     """
     _identity(connection, settings)
+    if connection.in_transaction:
+        raise ValueError('Delivery requires an idle connection')
+    # Read identity and the complete retained roster in one SQLite snapshot.
+    # Only a fully matching registry can bypass the write transaction. Missing
+    # or changed state is rechecked by the existing transactional path.
+    if (sync_delivery._has_table(connection, 'sync_registry_identity') and
+            sync_delivery._has_table(connection, 'sync_host_registry')):
+        rows = connection.execute('''SELECT i.hostname,i.catalog,r.hostname,r.catalog
+            FROM sync_registry_identity AS i LEFT JOIN sync_host_registry AS r ON 1=1
+            WHERE i.singleton=1''').fetchall()
+        if rows and tuple(rows[0][:2]) == (settings.hostname, settings.catalog):
+            retained = {row[2]: row[3] for row in rows if row[2] is not None}
+            if all(retained.get(host) == catalog for host, catalog in settings.hosts
+                   if host != settings.hostname):
+                return retained
     with sync_delivery._transaction(connection):
         connection.execute('''CREATE TABLE IF NOT EXISTS sync_registry_identity (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1), hostname TEXT NOT NULL,
