@@ -74,10 +74,8 @@ class ContentionDiagnosticsTests(unittest.TestCase):
             original_load()
             original_store = case.ns['_store_scanned_picture']
             def store(*args):
-                result = original_store(*args)
-                if delay:
-                    time.sleep(delay)
-                return result
+                # Override the actual production pacing, never stack delays.
+                return original_store(*args, write_pause=delay)
             case.ns['_store_scanned_picture'] = store
         with patch.object(case, 'load_scanner', load), ExitStack() as stack:
             diag.instrument(stack)
@@ -85,7 +83,7 @@ class ContentionDiagnosticsTests(unittest.TestCase):
                 case.debug()
             finally:
                 case.doCleanups()
-        diag.report(f'additional scanner pause={delay*1000:.0f}ms')
+        diag.report(f'actual scanner write pause={delay*1000:.0f}ms')
         self.assertGreater(diag.calls['consume_message'], 0)
         self.assertGreater(diag.calls['publish_receipt'], 0)
         self.assertGreater(diag.transactions['consume_message'], 0)

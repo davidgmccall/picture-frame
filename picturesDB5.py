@@ -1167,7 +1167,7 @@ def _sync_scan_people(condb, rowid, names):
                 pass
 
 
-def _store_scanned_picture(condb, path, time_info, names, old_json):
+def _store_scanned_picture(condb, path, time_info, names, old_json, *, write_pause=0.008):
     """Skip unchanged photos; commit a changed photo and its tags atomically."""
     conn = condb.conn
     if conn.in_transaction:
@@ -1199,6 +1199,8 @@ def _store_scanned_picture(condb, path, time_info, names, old_json):
     # rollback. File I/O, EXIF extraction and logging stay outside this scope.
     with condb._read_busy_timeout(250):
         for attempt in range(8):
+            # total_changes includes rolled-back writes, so sample each attempt separately.
+            before_changes = conn.total_changes
             try:
                 with conn:
                     with closing(conn.execute("BEGIN IMMEDIATE")):
@@ -1218,6 +1220,7 @@ def _store_scanned_picture(condb, path, time_info, names, old_json):
                         if row is None:
                             raise sqlite3.IntegrityError("Scanned picture was not stored")
                     _sync_scan_people(condb, row[0], names)
+                changed = conn.total_changes != before_changes
                 break
             except Exception as error:
                 # A failed rollback must not trigger further work on this connection.
@@ -1227,6 +1230,10 @@ def _store_scanned_picture(condb, path, time_info, names, old_json):
                     log_exception(error)
                     raise
                 time.sleep(0.05)
+    # Give readers and other writers a scheduling opportunity only after a
+    # successful changing commit, with the original busy timeout restored.
+    if changed and write_pause:
+        time.sleep(write_pause)
     logger.debug((row[0], path, timestamp, year, month, day, rotation, show))
 
 

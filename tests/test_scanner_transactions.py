@@ -2,7 +2,7 @@
 from contextlib import closing
 import sqlite3
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from test_scanner_connection_reuse import ScannerReuseTests as ReuseFixture
 # Avoid exposing the imported TestCase as a discoverable class in this module.
@@ -98,7 +98,7 @@ class ScannerTransactionTests(unittest.TestCase):
             # Release on the first retry, not on a timing assumption.
             with patch.object(self.ns['time'],'sleep',side_effect=lambda _:other.rollback()) as sleep:
                 self.scan(['Alice'])
-            sleep.assert_called_once_with(0.05)
+            self.assertEqual(sleep.call_args_list, [call(0.05), call(0.008)])
         self.assertEqual(self.tags(),['Alice'])
         self.assertEqual(len(self.begins()),2)
         self.assertEqual(self.db.conn.execute('PRAGMA busy_timeout').fetchone()[0],0)
@@ -109,13 +109,16 @@ class ScannerTransactionTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path,timeout=0)) as reader:
             reader.execute('BEGIN')
             reader.execute('SELECT count(*) FROM pictures').fetchone()
-            def release(_):
+            def release(delay):
                 self.assertFalse(self.db.conn.in_transaction)
-                self.assertEqual(reader.execute('SELECT count(*) FROM pictures').fetchone()[0],0)
-                reader.rollback()
+                if delay == 0.05:
+                    self.assertEqual(reader.execute('SELECT count(*) FROM pictures').fetchone()[0],0)
+                    reader.rollback()
+                else:
+                    self.assertEqual(reader.execute('SELECT count(*) FROM pictures').fetchone()[0],1)
             with patch.object(self.ns['time'],'sleep',side_effect=release) as sleep:
                 self.scan(['Alice'])
-            sleep.assert_called_once_with(0.05)
+            self.assertEqual(sleep.call_args_list, [call(0.05), call(0.008)])
         self.assertEqual(len(self.begins()),2)
         self.assertIn('ROLLBACK',self.trace)
         self.assertEqual(self.tags(),['Alice'])
