@@ -1344,6 +1344,22 @@ def main():
         return _scan_catalog(settings, name_rules)
 
 
+def _scanner_connections(frame_db):
+    """Reuse the lazy local connection when legacy publication is fenced off."""
+    imports_enabled = bool(IMPORT_DIR)
+    if imports_enabled:
+        from pictureframe.sync_interlock import legacy_access
+        with legacy_access() as allowed:
+            imports_enabled = allowed
+
+    def connect():
+        if imports_enabled:
+            return Connection(frame_db)
+        return Connection(frame_db, copy=False, import_db=False)
+
+    return photo_scanner.scan_connections(connect, lambda: imports_enabled)
+
+
 def _scan_catalog(settings, name_rules):
     """Run the scheduled scan while its process lock is held."""
     global logger
@@ -1394,9 +1410,7 @@ def _scan_catalog(settings, name_rules):
     signal.signal(signal.SIGQUIT, quit_cleanly)
 
     ret_val = 0
-    with photo_scanner.scan_connections(
-        lambda: Connection(frame_db), lambda: bool(IMPORT_DIR)
-    ) as scan_connection:
+    with _scanner_connections(frame_db) as scan_connection:
         try:
             old_json = photo_scanner.load_legacy_settings(db_load_old_json, frame_file, exclude_file)
 
