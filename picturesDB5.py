@@ -449,6 +449,37 @@ class Connection:
         """Read one row, retrying before returning it."""
         return self._read(query, params, "fetchone")
 
+    # A V1 receipt does not identify its photo path. Protect the entire catalog
+    # once any synchronization schema exists, including partial installations.
+    _NO_SYNC_HISTORY = ("NOT EXISTS (SELECT 1 FROM main.sqlite_master "
+                        "WHERE lower(name) GLOB 'sync_*')")
+
+    def has_sync_history(self):
+        """Check for synchronization schema without creating any objects."""
+        return not bool(self.fetchone("SELECT " + self._NO_SYNC_HISTORY)[0])
+
+    def remove_picture_rows(self, picture_path=None, *, excluded_formats=False):
+        """Remove only legacy rows; recheck the guard within the write transaction."""
+        if not excluded_formats and not isinstance(picture_path, str):
+            raise ValueError("A photograph path is required")
+        if self.has_sync_history():
+            return False
+        if excluded_formats:
+            where = "(path LIKE '%gif' OR path LIKE '%.log%')"
+            params = ()
+        else:
+            where = "path = ?"
+            params = (picture_path,)
+        # Both statements check history again under the same SQLite transaction.
+        # A competing activation cannot interleave after the first write starts.
+        predicate = where + " AND " + self._NO_SYNC_HISTORY
+        self.commit(statements=(
+            ("DELETE FROM people WHERE picture_id IN "
+             "(SELECT id FROM pictures WHERE " + predicate + ")", params),
+            ("DELETE FROM pictures WHERE " + predicate, params),
+        ))
+        return not self.has_sync_history()
+
     def execute(self, query, params=None):
         """Execute query"""
         self.commit(query, params)
@@ -987,12 +1018,12 @@ def keep_text_photo(path, pict_id, *, sync_settings=None):
 
 
 def remove_missing_picture(path, picture_path):
-    """Remove picture records and their people associations atomically."""
+    """Remove missing legacy rows, retaining synchronized catalog identities."""
     with _catalog_access(), _catalog_connection(path) as condb:
-        condb.commit(statements=(
-            ("delete from people where picture_id in (select id from pictures where path = ?)", (picture_path,)),
-            ("delete from pictures where path = ?", (picture_path,)),
-        ))
+        removed = condb.remove_picture_rows(picture_path)
+    if not removed and logger:
+        logger.debug("Retaining missing photograph metadata for synchronization")
+    return removed
 
 
 def get_shown_index(path, row, unavailable=()):
@@ -1070,36 +1101,26 @@ def get_time_info(xmp, filename):
 
 
 def _resolve_legacy_scan_path(condb, path):
-    """Preserve the legacy path on a failed rename, or remove its stale row."""
+    """Do not infer a rename of a synchronized identity from its pathname."""
     old_path = re.sub(r"[0-9]{4}/[0-9]{4}-[0-9]{2}/", r"", path)
-    # update to new path
-    if old_path != path:
-        rowid = condb.fetchone(
-            "select id from pictures where path = ?", (old_path,)
-        )
-        if rowid is not None:
-            if os.path.exists(old_path):
-                logger.info(f"Updating path from {old_path} to {path}")
-                try:
-                    condb.execute(
-                        "update pictures set path=? where path = ?",
-                        (
-                            path,
-                            old_path,
-                        ),
-                    )
-                # pylint: disable=broad-exception-caught
-                except Exception as e:
-                    log_exception(
-                        e,
-                        f"Unable to update path from {old_path} to {path}",
-                    )
-                    path = old_path
-            else:
-                condb.execute(
-                    "delete from pictures where id = ?", (rowid[0],)
-                )
-
+    if old_path == path:
+        return path
+    rowid = condb.fetchone("select id from pictures where path = ?", (old_path,))
+    if rowid is None or condb.has_sync_history():
+        return path
+    if os.path.exists(old_path):
+        logger.info(f"Updating path from {old_path} to {path}")
+        try:
+            condb.execute(
+                "update pictures set path=? where path = ? AND " + condb._NO_SYNC_HISTORY,
+                (path, old_path),
+            )
+        except Exception as e:
+            log_exception(e, f"Unable to update path from {old_path} to {path}")
+            if not condb.has_sync_history():
+                return old_path
+    else:
+        condb.remove_picture_rows(old_path)
     return path
 
 
@@ -1135,8 +1156,8 @@ def _store_scanned_picture(condb, path, time_info, names, old_json):
     if conn.in_transaction:
         raise RuntimeError("Scanner requires an idle database connection")
     year, month, day, timestamp = time_info
-    # Legacy path resolution is deliberately outside the new photo transaction.
-    # Its rename/deletion semantics are reviewed separately in DB8b.3.
+    # Legacy path resolution stays outside the new photo transaction and
+    # must not rename or remove an identity with synchronization history.
     path = _resolve_legacy_scan_path(condb, path)
     names = tuple(dict.fromkeys(names))
     wanted = set(names)
@@ -1238,9 +1259,8 @@ def _finish_scan(local_dir, scan_connection):
             'person.name in ( "Alyssa", "David", "Diep", "Lucky" );'
         )
 
-        condb.execute(
-            """DELETE from pictures where path like "%gif" or path like "%.log%" """
-        )
+        if not condb.remove_picture_rows(excluded_formats=True):
+            logger.info("Retaining excluded-format rows for synchronization history")
         paths = condb.fetchall("select distinct path from pictures;")
 
     logger.info("Removing database entries that do not exist on the file system")
@@ -1248,19 +1268,20 @@ def _finish_scan(local_dir, scan_connection):
         number_pictures = condb.fetchone("select count(*) from pictures;")[0]
         logger.info(f"Starting #{number_pictures} pictures")
 
+    retained = 0
     for p in paths:
         try:
             os.stat(os.path.join(local_dir, p[0]))
         except FileNotFoundError as exc:
             if not os.path.isdir(local_dir):
                 raise OSError(f"Photo directory unavailable: {local_dir}") from exc
-            logger.debug("--- %s", p[0])
             with scan_connection() as condb:
-                condb.commit(statements=(
-                    ("delete from people where picture_id in "
-                     "(select id from pictures where path = ?)", p),
-                    ("delete from pictures where path = ?", p),
-                ))
+                if condb.remove_picture_rows(p[0]):
+                    logger.debug("--- %s", p[0])
+                else:
+                    retained += 1
+    if retained:
+        logger.info("Retained %s unavailable catalog rows for synchronization history", retained)
 
     with scan_connection() as condb:
         number_pictures = condb.fetchone("select count(*) from pictures;")[0]
