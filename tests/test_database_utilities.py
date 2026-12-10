@@ -61,7 +61,9 @@ class DatabaseUtilityTests(unittest.TestCase):
         for environment, expected in (({}, None), ({'PUSHOVER_DB_APP_TOKEN': ''}, None),
                                       ({'PUSHOVER_DB_APP_TOKEN': 'test-app'}, 'test-app')):
             with self.subTest(environment=environment), patch.dict('os.environ', environment, clear=True), patch.object(push_notifications, 'push_message') as push:
+                db = load_database(mock_exceptions=False)
                 db.log_exception(OSError('test'))
+                push.assert_called_once()
                 self.assertEqual(push.call_args.kwargs, {'app_token': expected})
 
     def test_adapters(self):

@@ -145,7 +145,7 @@ class DatabaseBranchTests(unittest.TestCase):
             (self.photos / name).touch()
         with patch.object(db, 'merge_db') as merge:
             self.assertEqual(self.scan(lambda _: {}), 0)
-            self.assertEqual(merge.call_count, 5)
+            self.assertEqual(merge.call_count, 6)  # Two photos, three cleanup opens, one availability check.
         with db.Connection(self.config['FRAME_DB'], copy=False, import_db=False) as conn:
             self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 2)
 

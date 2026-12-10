@@ -74,11 +74,15 @@ class DatabaseRemainingTests(unittest.TestCase):
         events = []
         failure = OSError(failing_stage)
 
-        class Lock:
-            def __enter__(self):
-                events.append('lock')
+        self_test = self
 
-            def __exit__(self, *args):
+        class Lock:
+            def acquire(self, *, blocking):
+                self_test.assertTrue(blocking)
+                events.append('lock')
+                return True
+
+            def release(self):
                 events.append('unlock')
 
         class Connection:

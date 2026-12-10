@@ -23,6 +23,7 @@ class CollageSelectionTests(unittest.TestCase):
         d.allowCollage = False
         d.animationMenu = None
         d.currentImages = []
+        d.currentImageData = None
         d.haveCurrentImage = Mock(return_value=True)
         d.isShowingThisDay = Mock(return_value=False)
         d.imageThreadEvent = Mock()

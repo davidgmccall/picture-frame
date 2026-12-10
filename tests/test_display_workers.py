@@ -279,6 +279,7 @@ class WorkerTests(unittest.TestCase):
         d._navigate = Mock(side_effect=[True, False, True, True])
         d.getCurrentImageData = Mock(return_value={"id": 12})
         m.picturesDB5.is_in_text_review.side_effect = [True, True, True, False, False]
+        m.picturesDB5.metadata_sync_settings.return_value = None
         m.picturesDB5.keep_text_photo.side_effect = [{"path": "page.png"}, None]
         with patch.object(m, "FRAME_DB", "/tmp/catalog.db"), patch.object(m, "IMPORT_DIR", "/test/inboxes"), \
                 patch.object(m, "showinfo") as notice:

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 from PIL import Image
-from test_support import make_display
+from test_support import make_display, temporary_root
 
 
 class DisplayNavigationTests(unittest.TestCase):
@@ -26,6 +26,9 @@ class DisplayNavigationTests(unittest.TestCase):
         d.addShowingDayYear = Mock()
         d.lastSaved = None
         m.picturesDB5 = Mock()
+        m.picturesDB5.metadata_sync_settings.return_value = None
+        m.FRAME_DB = str(temporary_root(self) / "pictures.db")
+        Path(m.FRAME_DB).touch()
 
     def test_text_review_skips_unavailable_first_photo(self):
         m, d = self.m, self.d

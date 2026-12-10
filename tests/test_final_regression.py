@@ -23,13 +23,16 @@ class FinalRegressionTests(unittest.TestCase):
             m.FRAME_DB = '/local/frame.db'
             source = str(Path(directory) / (m.HOSTNAME + 'frame.db'))
             d.importDB()
+            m.picturesDB5.restore_catalog.assert_not_called()
             m.picturesDB5.copy.assert_not_called()
             Path(source).touch()
             d.importDB()
-            m.picturesDB5.copy.assert_called_once_with(source, m.FRAME_DB)
+            m.picturesDB5.restore_catalog.assert_called_once_with(source, m.FRAME_DB)
+            m.picturesDB5.copy.assert_not_called()
             d.exportDB()
             m.picturesDB5.copy.assert_called_with(m.FRAME_DB, source)
             error = OSError('unavailable')
+            m.picturesDB5.restore_catalog.side_effect = error
             m.picturesDB5.copy.side_effect = error
             d.importDB()
             d.exportDB()

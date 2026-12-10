@@ -1423,18 +1423,29 @@ def main():
 
 def _scanner_connections(frame_db):
     """Reuse the lazy local connection when legacy publication is fenced off."""
-    imports_enabled = bool(IMPORT_DIR)
-    if imports_enabled:
+    def legacy_enabled(directory):
+        if not directory:
+            return False
         from pictureframe.sync_interlock import legacy_access
         with legacy_access() as allowed:
-            imports_enabled = allowed
+            return allowed
+
+    directory = IMPORT_DIR
+    imports_enabled = legacy_enabled(directory)
+
+    def policy():
+        nonlocal directory, imports_enabled
+        if IMPORT_DIR != directory:
+            directory = IMPORT_DIR
+            imports_enabled = legacy_enabled(directory)
+        return imports_enabled
 
     def connect():
         if imports_enabled:
             return Connection(frame_db)
         return Connection(frame_db, copy=False, import_db=False)
 
-    return photo_scanner.scan_connections(connect, lambda: imports_enabled)
+    return photo_scanner.scan_connections(connect, policy)
 
 
 def _publish_scan_availability(local_dir, scan_connection):

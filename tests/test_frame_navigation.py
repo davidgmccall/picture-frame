@@ -2,7 +2,8 @@
 import ast
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from test_support import load_database
 from pictureframe import photo_queries
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +24,10 @@ class NavigationTests(unittest.TestCase):
         self.db = Mock()
         self.display = Mock()
         self.display.getCurrentImageData.return_value = {'id': 1}
-        self.navigate = load_functions('picture-frame.py', {'_navigate'}, dict(picturesDB5=self.db, FRAME_DB='db', logger=Mock()), 'Display')['_navigate']
+        methods = load_functions('picture-frame.py', {'_navigate', '_navigate_catalog'}, dict(picturesDB5=self.db, FRAME_DB='db', logger=Mock()), 'Display')
+        self.display._navigate_catalog.side_effect = lambda direction: methods['_navigate_catalog'](self.display, direction)
+        self.display.showCurrentImage.return_value = True
+        self.navigate = methods['_navigate']
 
     def test_no_matching_picture(self):
         for direction in ('next', 'prior', 'home', 'end'):
@@ -48,7 +52,8 @@ class NavigationTests(unittest.TestCase):
         self.display.showCurrentImage.assert_called_once_with()
 
     def test_database_boundaries(self):
-        ns = load_functions('picturesDB5.py', {'prior', 'end'}, dict(photo_queries=photo_queries, IN_REVIEW=False, PEOPLE=(), fetchone=Mock(return_value=None), fetchall=Mock(return_value=[]), get_shown_index=Mock()))
-        self.assertIsNone(ns['prior']('db', {'lastShownTS': 1}))
-        ns['get_shown_index'].assert_not_called()
-        self.assertIsNone(ns['end']('db', None))
+        db = load_database()
+        with patch.object(db, '_available_fetchone', return_value=None), patch.object(db, '_available_fetchall', return_value=[]), patch.object(db, 'get_shown_index') as index:
+            self.assertIsNone(db.prior('db', {'lastShownTS': 1}))
+            index.assert_not_called()
+            self.assertIsNone(db.end('db', None))
