@@ -10,6 +10,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from contextlib import contextmanager
+from functools import lru_cache
 
 MAX_BYTES = 16 * 1024 * 1024
 
@@ -106,19 +107,32 @@ def runtime_path(catalog):
     return state_path(catalog).with_suffix('.runtime.json')
 
 
-def _private_snapshot(catalog, destination):
+def _private_snapshot(catalog, destination, *, cache=None):
     try:
         fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
                 return None, None
+            token = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+            catalog_key = (str(Path(catalog).resolve()), tuple(identity(catalog)))
+            if info.st_size > MAX_BYTES:
+                return None, None
+            key = (destination, catalog_key)
+            if cache is not None:
+                cached = cache.get(key)
+                if cached is not None and cached[0] == token:
+                    cache.move_to_end(key)
+                    return cached[1], token
             raw = stream.read(MAX_BYTES + 1)
+            after = os.fstat(stream.fileno())
+            if (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_ctime_ns, after.st_size) != token:
+                return None, None
         if len(raw) > MAX_BYTES:
             return None, None
         value = json.loads(raw)
-        if (value['version'] != 1 or value['catalog'] != str(Path(catalog).resolve())
-                or value['catalog_id'] != identity(catalog)):
+        if (value['version'] != 1 or value['catalog'] != catalog_key[0]
+                or value['catalog_id'] != list(catalog_key[1])):
             return None, None
         paths = value['unavailable']
         if not isinstance(paths, dict) or not all(isinstance(p, str) and isinstance(r, str) for p, r in paths.items()):
@@ -134,8 +148,13 @@ def _private_snapshot(catalog, destination):
             isinstance(p, str) and (v is None or isinstance(v, list) and len(v) == 4
                 and all(type(n) is int for n in v)) for p, v in signatures.items()):
             return None, None
-        return value, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        if cache is not None:
+            cache[key] = (token, value)
+            cache.move_to_end(key)
+            while len(cache) > 4:
+                cache.popitem(last=False)
+        return value, token
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None, None
 
 
@@ -199,6 +218,7 @@ def record_failure(catalog, root, path, signature, reason):
 RECHECK_BATCH = 8
 RECHECK_INTERVAL = 0.25
 _recovery_cache = OrderedDict()
+_snapshot_cache = OrderedDict()
 _recovery_lock = threading.RLock()
 
 
@@ -216,8 +236,13 @@ def _changed(root, path, signature):
 
 def read(catalog):
     """Combine scan and runtime observations; allow changed files a fresh attempt."""
-    scan, scan_token = _private_snapshot(catalog, state_path(catalog))
-    runtime, runtime_token = _private_snapshot(catalog, runtime_path(catalog))
+    with _recovery_lock:
+        return _read_locked(catalog)
+
+
+def _read_locked(catalog):
+    scan, scan_token = _private_snapshot(catalog, state_path(catalog), cache=_snapshot_cache)
+    runtime, runtime_token = _private_snapshot(catalog, runtime_path(catalog), cache=_snapshot_cache)
     if scan is not None and not _root_current(scan):
         return True, ()
     if runtime is not None and not _root_current(runtime):
@@ -231,38 +256,45 @@ def read(catalog):
         return False, ()
     root = (scan or runtime)['root']
     key = str(Path(catalog).resolve())
-    token = (scan_token, runtime_token)
-    with _recovery_lock:
-        cached = _recovery_cache.get(key)
-        if cached is None or cached[0] != token:
-            # Track each observation separately: a runtime decode failure must
-            # not erase a scanner's excluded-format decision.
-            exclusions = set()
-            candidates = deque()
-            for kind, snapshot in enumerate((scan, runtime)):
-                if snapshot is None:
-                    continue
-                signatures = snapshot.get('signatures', {})
-                for path, reason in snapshot['unavailable'].items():
-                    entry = (kind, path)
-                    exclusions.add(entry)
-                    if reason != 'excluded_format' and (path in signatures or reason in ('missing', 'unavailable')):
-                        candidates.append((entry, signatures.get(path)))
-            cached = [token, exclusions, candidates, float('-inf')]
-            _recovery_cache[key] = cached
-        _recovery_cache.move_to_end(key)
-        while len(_recovery_cache) > 8:
-            _recovery_cache.popitem(last=False)
-        now = time.monotonic()
-        if now - cached[3] >= RECHECK_INTERVAL:
-            cached[3] = now
-            for _ in range(min(RECHECK_BATCH, len(cached[2]))):
-                entry, signature = cached[2].popleft()
-                if _changed(root, entry[1], signature):
-                    cached[1].discard(entry)
-                else:
-                    cached[2].append((entry, signature))
-        return False, tuple(sorted({path for _, path in cached[1]}))
+    token = (scan_token, runtime_token, tuple((scan or runtime)['catalog_id']))
+    cached = _recovery_cache.get(key)
+    if cached is None or cached[0] != token:
+        # Track each observation separately: a runtime decode failure must
+        # not erase a scanner's excluded-format decision.
+        exclusions = set()
+        candidates = deque()
+        for kind, snapshot in enumerate((scan, runtime)):
+            if snapshot is None:
+                continue
+            signatures = snapshot.get('signatures', {})
+            for path, reason in snapshot['unavailable'].items():
+                entry = (kind, path)
+                exclusions.add(entry)
+                if reason != 'excluded_format' and (path in signatures or reason in ('missing', 'unavailable')):
+                    candidates.append((entry, signatures.get(path)))
+        cached = [token, exclusions, candidates, float('-inf'), None]
+        _recovery_cache[key] = cached
+    _recovery_cache.move_to_end(key)
+    while len(_recovery_cache) > 8:
+        _recovery_cache.popitem(last=False)
+    now = time.monotonic()
+    if now - cached[3] >= RECHECK_INTERVAL:
+        cached[3] = now
+        for _ in range(min(RECHECK_BATCH, len(cached[2]))):
+            entry, signature = cached[2].popleft()
+            if _changed(root, entry[1], signature):
+                cached[1].discard(entry)
+                cached[4] = None
+            else:
+                cached[2].append((entry, signature))
+    if cached[4] is None:
+        cached[4] = tuple(sorted({path for _, path in cached[1]}))
+    return False, cached[4]
+
+
+@lru_cache(maxsize=4)
+def _encoded_paths(paths):
+    return json.dumps(paths, ensure_ascii=True)
 
 
 def filter_query(query, params, availability):
@@ -274,4 +306,4 @@ def filter_query(query, params, availability):
         return query, tuple(params)
     prefix = ('WITH pictures AS (SELECT * FROM main.pictures WHERE path NOT IN '
               '(SELECT value FROM json_each(?))) ')
-    return prefix + query, (json.dumps(paths, ensure_ascii=True), *params)
+    return prefix + query, (_encoded_paths(tuple(paths)), *params)
