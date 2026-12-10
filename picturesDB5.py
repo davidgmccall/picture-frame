@@ -904,9 +904,24 @@ def assign_people(people_list):
     logger.debug("people=%s", PEOPLE)
 
 
+def _availability_query(path, query, params=(), *, availability=None):
+    from pictureframe import local_availability
+    if availability is None:
+        availability = local_availability.read(path)
+    return local_availability.filter_query(query, params, availability)
+
+
+def _available_fetchall(path, query, params=()):
+    return fetchall(path, *_availability_query(path, query, params))
+
+
+def _available_fetchone(path, query, params=()):
+    return fetchone(path, *_availability_query(path, query, params))
+
+
 def _select_eligible_pictures(path, params, *, anniversary=False):
     """Select visible pictures eligible for display, oldest shown first."""
-    return fetchall(path, *photo_queries.eligible_pictures(
+    return _available_fetchall(path, *photo_queries.eligible_pictures(
         params, PEOPLE, anniversary=anniversary, skip_text_only=SKIP_TEXT_ONLY))
 
 
@@ -924,14 +939,16 @@ def get_older_than(path, older):
 
 def choose_older_than(path, older, choose_offset):
     """Select one eligible row using a consistent count and ordered offset."""
+    from pictureframe import local_availability
+    availability = local_availability.read(path)
     with _database_lock, Connection(path) as conn:
         conn.conn.execute("BEGIN")
         count_sql, offset_sql, params = photo_queries.eligible_offset_queries(older, PEOPLE, skip_text_only=SKIP_TEXT_ONLY)
-        count = conn.fetchone(count_sql, params)[0]
+        count = conn.fetchone(*_availability_query(path, count_sql, params, availability=availability))[0]
         if not count:
             return None, ""
         offset, name = choose_offset(count)
-        row = conn.fetchone(offset_sql, params + (offset,))
+        row = conn.fetchone(*_availability_query(path, offset_sql, params + (offset,), availability=availability))
         return row, name
 
 
@@ -1028,7 +1045,7 @@ def remove_missing_picture(path, picture_path):
 
 def get_shown_index(path, row, unavailable=()):
     """Get index of picture being shown"""
-    index = fetchone(path, *photo_queries.shown_index(row, unavailable, IN_REVIEW, PEOPLE))[0]
+    index = _available_fetchone(path, *photo_queries.shown_index(row, unavailable, IN_REVIEW, PEOPLE))[0]
     return max(1, index)
 
 
@@ -1043,20 +1060,20 @@ def get_num_new_past_days(path, days):
         "WHERE timestamp >= ? "
         "AND timestamp < ?"
     )
-    num_row = fetchone(path, query, (days_ago.strftime(date_format), now.strftime(date_format)))
+    num_row = _available_fetchone(path, query, (days_ago.strftime(date_format), now.strftime(date_format)))
     return num_row[0] if num_row else 0
 
 
 def get_num_displayed(path, unavailable=()):
     """Get number displayed"""
-    return fetchone(path, *photo_queries.num_displayed(unavailable, IN_REVIEW, PEOPLE))[0]
+    return _available_fetchone(path, *photo_queries.num_displayed(unavailable, IN_REVIEW, PEOPLE))[0]
 
 
 def prior(path, row):
     """Get previous picture info."""
     if IN_REVIEW:
-        return fetchone(path, *photo_queries.prior(row, IN_REVIEW, PEOPLE))
-    new_row = fetchone(path, *photo_queries.prior(row, False, PEOPLE))
+        return _available_fetchone(path, *photo_queries.prior(row, IN_REVIEW, PEOPLE))
+    new_row = _available_fetchone(path, *photo_queries.prior(row, False, PEOPLE))
     if new_row is None:
         return None
     return new_row if get_shown_index(path, new_row) <= 99 else row
@@ -1065,19 +1082,19 @@ def prior(path, row):
 # pylint: disable=redefined-builtin
 def next(path, row):
     """Get next picture info."""
-    return fetchone(path, *photo_queries.next_picture(row, IN_REVIEW, PEOPLE))
+    return _available_fetchone(path, *photo_queries.next_picture(row, IN_REVIEW, PEOPLE))
 
 
 def home(path, _row):
     """Get first picture info."""
-    return fetchone(path, *photo_queries.home(IN_REVIEW, PEOPLE))
+    return _available_fetchone(path, *photo_queries.home(IN_REVIEW, PEOPLE))
 
 
 def end(path, _row):
     """Get last picture info."""
     if IN_REVIEW:
-        return fetchone(path, *photo_queries.end(IN_REVIEW, PEOPLE))
-    rows = fetchall(path, *photo_queries.end(False, PEOPLE))
+        return _available_fetchone(path, *photo_queries.end(IN_REVIEW, PEOPLE))
+    rows = _available_fetchall(path, *photo_queries.end(False, PEOPLE))
     return rows[-1] if rows else None
 
 
@@ -1413,6 +1430,23 @@ def _scanner_connections(frame_db):
     return photo_scanner.scan_connections(connect, lambda: imports_enabled)
 
 
+def _publish_scan_availability(local_dir, scan_connection):
+    from pictureframe import local_availability
+    with scan_connection() as condb:
+        if not condb.has_sync_history():
+            return
+        if _is_rclone_transfer(condb.path):
+            raise ValueError("Availability requires a local catalog")
+        if condb.conn.in_transaction:
+            raise RuntimeError("Availability observation requires an idle catalog")
+        rows = condb.fetchall("SELECT path,width,height,dimensions_file_stamp FROM pictures")
+        catalog = condb.path
+    snapshot = local_availability.collect(catalog, local_dir, rows, read_photo_dimensions)
+    local_availability.publish(catalog, snapshot)
+    logger.info("Local availability: %s of %s catalog photos unavailable",
+                len(snapshot["unavailable"]), len(rows))
+
+
 def _scan_catalog(settings, name_rules):
     """Run the scheduled scan while its process lock is held."""
     global logger
@@ -1472,6 +1506,7 @@ def _scan_catalog(settings, name_rules):
             logger.info(f"Total Files Processed #{num_files_processed}")
 
             _finish_scan(local_dir, scan_connection)
+            _publish_scan_availability(local_dir, scan_connection)
             if settings.get("FLAG_TEXT_ONLY", False):
                 try:
                     counts = flag_text_only_batch(frame_db, local_dir, int(settings.get("TEXT_SCAN_LIMIT", 48)),
