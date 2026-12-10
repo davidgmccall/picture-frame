@@ -1586,6 +1586,15 @@ class Display():
                 return image.rotate(rotation, expand=True)
         return image
 
+    def _rememberUnavailable(self, filename, path, signature, reason):
+        """Keep the immediate cache and persist the host-local failure."""
+        self._failed_images.add(filename, signature)
+        from pictureframe import local_availability
+        try:
+            local_availability.record_failure(FRAME_DB, LOCAL_DIR, path, signature, reason)
+        except (OSError, ValueError) as exc:
+            logger.warning("Unable to persist local photo availability: %s", exc)
+
     def _availableImageSignature(self, filename, path):
         """Return a fresh signature, or None for an unavailable or cached bad image."""
         if not hasattr(self, '_failed_images'):
@@ -1593,15 +1602,18 @@ class Display():
         try:
             signature = self._failed_images.signature(filename)
         except FileNotFoundError:
-            self._failed_images.add(filename, None)
+            self._rememberUnavailable(filename, path, None, "missing")
             logger.warning("Image unavailable: %s", filename)
             # Require the containing directory to be accessible before
             # deleting metadata (a disconnected photo tree is not deletion).
             if os.path.isdir(os.path.dirname(filename)):
-                picturesDB5.remove_missing_picture(FRAME_DB, path)
-                logger.info("Removed missing image from database: %s", filename)
+                if picturesDB5.remove_missing_picture(FRAME_DB, path):
+                    logger.info("Removed missing image from database: %s", filename)
+                else:
+                    logger.info("Retained missing image metadata: %s", filename)
             return None
         except OSError as exc:
+            self._rememberUnavailable(filename, path, None, "unreadable")
             logger.warning("Image unavailable: %s (%s)", filename, exc)
             return None
         if self._failed_images.contains(filename, signature):
@@ -1666,7 +1678,7 @@ class Display():
                     origImage = self._prepareRotatedPicture(
                         raw, filename, rotate, displayBrightness)
                 except image_processing.ImageDecodeError as exc:
-                    self._failed_images.add(filename, signature)
+                    self._rememberUnavailable(filename, imageData["path"], signature, "decode_failed")
                     logger.warning("Image unavailable: %s (%s)", filename, exc)
                     return False
                 # Retain the decoded source only when a distinct web image
