@@ -1104,60 +1104,92 @@ def _resolve_legacy_scan_path(condb, path):
 
 
 def _sync_scan_people(condb, rowid, names):
-    """Reconcile tagged people; an empty subject list leaves existing tags intact."""
-    if names:
-        for row in condb.fetchall(
-            (
-                "select name,people.id "
-                "from people,person "
-                "where person.id = person_id and picture_id = ?"
-            ),
-            (rowid,),
-        ):
-            if row[0] not in names:
-                logger.debug("-db %s", row[0])
-                condb.execute("delete from people where id = ?", (row[1],))
-            else:
-                logger.debug("=nm %s", row[0])
-                names.remove(row[0])
-
-        for name in names:
-            logger.debug("+++ %s", name)
-            condb.execute(
-                """insert or ignore into person (name)
-                values (?)""",
-                (name,),
-            )
-            condb.execute(
-                """insert or ignore into people (person_id, picture_id)
-                select id, ? from person where name = ?""",
-                (rowid, name),
-            )
+    """Reconcile nonempty tags inside the scanner's existing transaction."""
+    if not names:
+        return
+    conn = condb.conn
+    with closing(conn.execute(
+        "select name,people.id from people,person "
+        "where person.id = person_id and picture_id = ?", (rowid,)
+    )) as cursor:
+        existing = {row[0]: row[1] for row in cursor.fetchall()}
+    wanted = set(names)
+    for name, association in existing.items():
+        if name not in wanted:
+            with closing(conn.execute("delete from people where id = ?", (association,))):
+                pass
+    for name in names:
+        if name not in existing:
+            with closing(conn.execute("insert or ignore into person (name) values (?)", (name,))):
+                pass
+            with closing(conn.execute(
+                "insert or ignore into people (person_id, picture_id) "
+                "select id, ? from person where name = ?", (rowid, name)
+            )):
+                pass
 
 
 def _store_scanned_picture(condb, path, time_info, names, old_json):
-    """Store a scanned photo and reconcile its people using the open connection."""
+    """Skip unchanged photos; commit a changed photo and its tags atomically."""
+    conn = condb.conn
+    if conn.in_transaction:
+        raise RuntimeError("Scanner requires an idle database connection")
     year, month, day, timestamp = time_info
+    # Legacy path resolution is deliberately outside the new photo transaction.
+    # Its rename/deletion semantics are reviewed separately in DB8b.3.
     path = _resolve_legacy_scan_path(condb, path)
+    names = tuple(dict.fromkeys(names))
+    wanted = set(names)
+    if names:
+        rows = condb.fetchall(
+            "select p.id, person.name from pictures p "
+            "left join people on people.picture_id=p.id "
+            "left join person on person.id=people.person_id where p.path=?", (path,)
+        )
+        if rows and {row[1] for row in rows if row[1] is not None} == wanted:
+            return
+    elif condb.fetchone("select id from pictures where path=?", (path,)) is not None:
+        return
+
     show = (
         "Backcountry2013" not in names
         and "Basement 2018" not in names
         and path not in old_json["doNotShow"]
     )
     rotation = old_json["rotate"].get(path, 0)
-    condb.execute(
-        (
-            "insert or ignore into pictures "
-            "(path, timestamp, year, month, day, rotation, show) "
-            "values (?, ?, ?, ?, ?, ?, ?)"
-        ),
-        (path, timestamp, year, month, day, rotation, show),
-    )
-    rowid = condb.fetchone(
-        "select id from pictures where path = ?", (path,)
-    )[0]
-    logger.debug((rowid, path, timestamp, year, month, day, rotation, show))
-    _sync_scan_people(condb, rowid, names)
+    # Limit each SQLite busy wait, and retry the whole transaction only after
+    # rollback. File I/O, EXIF extraction and logging stay outside this scope.
+    with condb._read_busy_timeout(250):
+        for attempt in range(8):
+            try:
+                with conn:
+                    with closing(conn.execute("BEGIN IMMEDIATE")):
+                        pass
+                    with closing(conn.execute("select id from pictures where path=?", (path,))) as cursor:
+                        row = cursor.fetchone()
+                    if row is None:
+                        with closing(conn.execute(
+                            "insert or ignore into pictures "
+                            "(path, timestamp, year, month, day, rotation, show) "
+                            "values (?, ?, ?, ?, ?, ?, ?)",
+                            (path, timestamp, year, month, day, rotation, show),
+                        )):
+                            pass
+                        with closing(conn.execute("select id from pictures where path=?", (path,))) as cursor:
+                            row = cursor.fetchone()
+                        if row is None:
+                            raise sqlite3.IntegrityError("Scanned picture was not stored")
+                    _sync_scan_people(condb, row[0], names)
+                break
+            except Exception as error:
+                # A failed rollback must not trigger further work on this connection.
+                if conn.in_transaction:
+                    raise
+                if not _is_retryable_lock_error(error) or attempt == 7:
+                    log_exception(error)
+                    raise
+                time.sleep(0.05)
+    logger.debug((row[0], path, timestamp, year, month, day, rotation, show))
 
 
 def _scan_files(local_dir, scan_regexp, old_json, scan_connection, name_rules):
