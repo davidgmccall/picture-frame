@@ -40,6 +40,15 @@ class SourceWatchTests(unittest.TestCase):
         path.write_text(value)
         return path
 
+    def rewrite_same_size(self, path, content):
+        # A simulated poll clock does not advance filesystem timestamps. Make
+        # same-size fixture edits observable even on coarse timestamp filesystems.
+        before = path.stat()
+        self.assertEqual(len(content), before.st_size)
+        path.write_bytes(content)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+        self.assertGreater(path.stat().st_mtime_ns, before.st_mtime_ns)
+
     def watch(self, web_dir=None, **kwargs):
         return SourceWatch(self.root, self.project, self.logger,
                            web_dir=web_dir, clock=lambda: self.now, **kwargs)
@@ -156,7 +165,7 @@ class SourceWatchTests(unittest.TestCase):
             self.tick(watch, 10)
             restart.assert_not_called()
             self.logger.warning.assert_not_called()
-            image.write_bytes(b'\x89PNG\xfe')
+            self.rewrite_same_size(image, b'\x89PNG\xfe')
             self.tick(watch)
             self.write('favicon/manifest.json', '{"name":"frame"}', self.web, raw=True)
             self.tick(watch)
@@ -194,8 +203,9 @@ class SourceWatchTests(unittest.TestCase):
         path = self.write('favicon/manifest.json', '{}', self.web, raw=True)
         restart = Mock()
         with self.watch(self.web, on_change=restart) as watch:
-            path.write_text('[]')
+            self.rewrite_same_size(path, b'[]')
             self.tick(watch)
+            self.assertEqual(watch.pending, {('webserver', 'favicon/manifest.json')})
             self.tick(watch, 10)
             restart.assert_not_called()
             self.logger.warning.assert_called_with(
@@ -477,7 +487,7 @@ class SourceWatchTests(unittest.TestCase):
             node_check.assert_called_once()
             node_check.side_effect = None
             self.write('frameweb.js', 'valid script replacement', self.web)
-            self.write('package.json', '[]', self.web)
+            self.rewrite_same_size(self.web / 'package.json', b'[]')
             self.tick(watch)
             self.tick(watch, 10)
             restart.assert_not_called()
@@ -556,7 +566,7 @@ class SourceWatchTests(unittest.TestCase):
             restart.assert_not_called()
             self.logger.warning.assert_called_with(
                 'Source restart deferred: %s (%s)', str(self.web / 'frameweb.js'), 'CalledProcessError')
-            self.write('frameweb.js', 'const valid = 1;', self.web, raw=True)
+            self.rewrite_same_size(self.web / 'frameweb.js', b'const valid = 1;')
             self.tick(watch)
             self.tick(watch, 10)
             restart.assert_called_once_with()
