@@ -4,7 +4,7 @@ certifi==2026.11.20 --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846
 charset-normalizer==3.5.3 --hash=sha256:656b9744bac4493561d28b56d7d646afd7a8471254ef7004d849aa8368020037
 coverage==7.18.0 --hash=sha256:c81ae6c62807cca4aa5df15912f77c2c35584ed5f2b0273953f99789a98d6247
 dgm-source-monitor @ https://github.com/davidgmccall/source-monitor/releases/download/v1.0.0/dgm_source_monitor-1.0.0-py3-none-any.whl#sha256=e3cf19a5f3b2196e5cacc99b438bdcee3a8003b72b6dd08b6aa91bdebab30516 --hash=sha256:e3cf19a5f3b2196e5cacc99b438bdcee3a8003b72b6dd08b6aa91bdebab30516
-idna==3.21 --hash=sha256:387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7
+idna==3.22 --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
 pillow==13.0.0 --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582
 psutil==7.2.2 --hash=sha256:076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9
 pytz==2026.6 --hash=sha256:7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3
