@@ -23,7 +23,7 @@ python-tests:
   stage: test
   image: python:3.13-bookworm@sha256:24350ce1cdf71fde4eb3d42047cb2e822b461d9ec32308138e0fec7d450c4135
   before_script:
-    - apt-get update && apt-get install -y tk-dev nodejs npm
+    - apt-get update && apt-get install -y tk-dev nodejs npm xvfb xauth
     - python -m unittest discover -s ci -p 'test_*.py' -v
     - python ci/supply_chain.py check
     - python ci/dependencies.py check
@@ -36,7 +36,7 @@ python-tests:
     - >-
       python -I -c 'from importlib.metadata import version, requires; from source_monitor import SourceMonitor; assert version("dgm-source-monitor") == "1.0.0" and not requires("dgm-source-monitor"); print("Source Monitor 1.0.0 installed")'
   script:
-    - bash ci/verify_python.bash
+    - xvfb-run -a -s "-screen 0 1280x1024x24" bash ci/verify_python.bash
   artifacts:
     when: always
     expire_in: 14 days

@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - run: sudo apt-get update && sudo apt-get install -y tk-dev
+      - run: sudo apt-get update && sudo apt-get install -y tk-dev xvfb xauth
       - run: python -m unittest discover -s ci -p 'test_*.py' -v
       - run: python ci/supply_chain.py check
       - run: python ci/dependencies.py check
@@ -32,7 +32,7 @@ jobs:
       - run: python -m pip list --format=freeze | tee ci-reports/python-packages.txt
       - run: >-
           python -I -c 'from importlib.metadata import version, requires; from source_monitor import SourceMonitor; assert version("dgm-source-monitor") == "1.0.0" and not requires("dgm-source-monitor"); print("Source Monitor 1.0.0 installed")'
-      - run: bash ci/verify_python.bash
+      - run: xvfb-run -a -s "-screen 0 1280x1024x24" bash ci/verify_python.bash
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
