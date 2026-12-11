@@ -1,0 +1,3 @@
+# DB7c.1e.6b.1b — Parser-aware activation
+
+DB7c.1e.6b.1a passed 247 tests on raspad but stopped during prepare. EnvConfigParser adds a trailing slash to `_DIR` values; plain proposals did not. Normalize trailing slashes at the shared registry settings boundary, including runtime marker identity. No filesystem resolution or weakening of other settings comparisons. Add real-parser regression tests. Preserve the failed preparation directory; new preparation uses a separate `-b1b` directory. All previous recovery, source, catalog, INI, fence and absent-transport checks remain mandatory; no automatic overwrite or repeat migration. Activation still requires successful cross-host probes and does not restart any application.

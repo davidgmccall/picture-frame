@@ -1,0 +1,2 @@
+# Phase 30b
+Removed eleven unused direct dependencies after checking server imports and browser script references. Retained express, express-http-proxy, glob, http-terminator and simple-node-logger. npm regenerated the lockfile offline (91 dependency entries). No production source changes. Python: 324 tests passed, 2944 statements and 790 branches, 100% coverage. Fresh online installation and security audit must be verified locally.

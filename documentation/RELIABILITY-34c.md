@@ -1,0 +1,2 @@
+# Phase 34c
+Manual database copies use SQLite online backup into a temporary directory on the destination filesystem, integrity checking and a minimal pictures schema check before atomic replacement. Scheduled backups also receive integrity checking and destination-local staging. Existing remote import update logic is unchanged. Atomic replacement assumes no external writer or active destination connection; this is not a coordinated multi-process restore or a complete schema validation. No live hardware testing.

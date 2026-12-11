@@ -1,0 +1,3 @@
+# CI Phase 7f.2d.4 correction — Unused test fixture alias
+
+Clevo ran 529 tests in 14.952 seconds, with four optional skips and 100% coverage (3,724 statements, 1,020 branches). The complete verification stopped on Ruff F841 in tests/test_display_controls.py:11. Remove only the unused local `m` alias from setUp; retain self.m and all test logic. No production changes. The earlier phase note remains unchanged. Rerun the entire 7f.2d.4 verification including the original full Ruff scope, Radon, export-memory smoke test, offline shell deployment integration and final inventory checks. The correction accepts only the exact installed 7f.2d.4 candidate or its exact corrected state. Actual Ruff/Radon and shell integration remain to be verified on clevo.

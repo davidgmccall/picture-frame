@@ -1,0 +1,5 @@
+# Phase 37c.1 — Corrupt image handling
+
+Decode pixels before brightness adjustment so expected Pillow open/decode OSError failures are handled once, without a traceback. Close the source on decode failure. Keep a per-display LRU cache of up to 256 failed paths, keyed by file modification/change timestamps, size and inode. Unchanged failed files are not decoded again; changed files are eligible for retry. Existing collage retry logic remains unchanged. Unexpected exceptions retain existing logging. No automatic repair or permissive truncated-image decoding is enabled; source files are never modified.
+
+Tests cover invalid image data, a truncated JPEG, unchanged failure suppression, replacement with a valid image, and cache eviction. Python coverage run: 353 tests passed in 4.547 seconds; 3108 statements and 838 branches, all covered. Live GUI, Node integration and benchmarks not rerun. Cached paths can still be selected by the database; they are rejected before decoding. Cache is session-local and bounded.

@@ -1,0 +1,5 @@
+# Phase 38b — Portable launcher
+
+Added `start-picture-frame.bash`, a foreground Bash launcher that changes to its own directory, checks the interpreter and required application/configuration files, and uses `exec` to forward arguments, signals and exit status. `PYTHON` defaults to `python3` and accepts an executable name or absolute path. No machine-specific waits, logging, or environment paths are imposed. The personal `picture-frame.bash` is unchanged and excluded by a root-anchored Git ignore rule. README documents the public launcher.
+
+Verification: Bash syntax check and four isolated smoke checks passed (working directory with spaces, interpreter override, argument forwarding and exit status; missing INI; missing interpreter; missing application). Python regression: 359 tests passed in 4.921 seconds; 3143 statements and 848 branches, none missed. No production Python or JavaScript changed. Actual GUI startup, signal delivery and HTTP integration were not exercised. Launcher expects a configured INI and installed dependencies; it does not install them.

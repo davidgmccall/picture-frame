@@ -1,0 +1,3 @@
+# DB7c.1e.6b.1c — Host section fallback
+
+The production prepare stage passed on raspad but failed on raspad5 because at least one INI lacked an explicit hostname section. EnvConfigParser uses DEFAULT in that case. Render now appends missing online host sections with synchronization overrides only, preserving DEFAULT and unrelated settings, including clevo's effective settings. Every local proposed INI still passes the real typed parser and route checks. Preparation folders are keyed by request digest to retain earlier failed attempts. No production catalog or existing rollback record is replaced. All prior guards and prepare-all ordering remain mandatory. Actual remote activation still requires verification.
