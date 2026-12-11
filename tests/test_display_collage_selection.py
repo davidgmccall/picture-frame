@@ -2,6 +2,7 @@
 from pictureframe.collage_state import (
     FIVE_COLLAGE, FIVE_PHOTO_LAYOUT, FOUR_COLLAGE, FOUR_PHOTO_LAYOUT,
     THREE_COLLAGE, THREE_PHOTO_LAYOUT, TWO_COLLAGE, TWO_PHOTO_SPLIT,
+    SIX_COLLAGE, SIX_PHOTO_GRID, NINE_COLLAGE, NINE_PHOTO_GRID,
 )
 import unittest
 import threading
@@ -151,6 +152,22 @@ class CollageSelectionTests(unittest.TestCase):
                 self.assertEqual(d.collage, template)
                 self.assertIsNot(d.collage, template)
             rand.assert_not_called()
+
+    def test_large_manual_grids_complete_without_automatic_selection(self):
+        d, m = self.d, self.m
+        for layout, template in ((SIX_PHOTO_GRID, SIX_COLLAGE), (NINE_PHOTO_GRID, NINE_COLLAGE)):
+            with self.subTest(layout=layout), patch.object(m.secrets, 'randbelow') as rand:
+                d.forceCollage(layout=layout)
+                d.getNextImage.side_effect = [False, True] + [True] * template['numImages']
+                self.assertFalse(d._advanceCollage())
+                self.assertEqual(d.collage, m.NO_COLLAGE)
+                self.assertEqual(d._forceCollage, layout)
+                for count in range(template['count'], -2, -1):
+                    self.assertTrue(d._advanceCollage())
+                    self.assertEqual(d.collage, dict(template, count=count))
+                self.assertEqual(template['count'], template['numImages'] - 1)
+                self.assertFalse(d._forceCollage)
+                rand.assert_not_called()
 
     def test_collage_templates_are_not_mutated(self):
         d, m = self.d, self.m

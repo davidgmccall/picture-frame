@@ -254,3 +254,7 @@ webserver/cur.eps
 
 # Generated CI installation and vulnerability reports
 /ci-reports/
+
+# Versioned project documentation (override local/global directory exclusions).
+!/documentation/
+!/documentation/**/*.md

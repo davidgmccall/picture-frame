@@ -41,6 +41,22 @@ def _three_photo_cells(width, height):
     )
 
 
+def _grid_cells(width, height, count):
+    """Return nonoverlapping cells in reverse loading order, covering the viewport."""
+    if count == 9:
+        columns, rows = 3, 3
+    elif width >= height:
+        columns, rows = 3, 2
+    else:
+        columns, rows = 2, 3
+    xs = [width * col // columns for col in range(columns + 1)]
+    ys = [height * row // rows for row in range(rows + 1)]
+    return tuple(
+        _cell(xs[col], ys[row], xs[col + 1] - xs[col], ys[row + 1] - ys[row])
+        for row in reversed(range(rows)) for col in reversed(range(columns))
+    )
+
+
 def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
                          report_exception, log_error):
     """Render the current GUI-owned slots, stopping at the first failed slot."""
@@ -50,13 +66,15 @@ def render_canvas_images(x, y, w, h, *, collage, images, resize, publish,
     lastIndex=-2
     if collage['count'] == 0:
         lastIndex=-collage['numImages']-1
-    clipped = collage['count'] >= 0 and collage['numImages'] in (2, 3)
+    clipped = collage['count'] >= 0 and collage['numImages'] in (2, 3, 6, 9)
     if clipped:
         width, height = int(2 * x), int(2 * y)
         if collage['numImages'] == 2:
             cells = _split_cells(width, height, images)
-        else:
+        elif collage['numImages'] == 3:
             cells = _three_photo_cells(width, height)
+        else:
+            cells = _grid_cells(width, height, collage['numImages'])
         # Use the slideshow's paint progress, with room to grow inside each cell.
         growth = max(0, w - 2 * x) / max(1, 2 * min(x, y))
         zoom_scale = 0.9 + growth

@@ -113,6 +113,49 @@ class CanvasTests(unittest.TestCase):
                     for index, (x, y, clip) in enumerate(reversed(visible), 1)
                 ])
 
+    def test_large_grid_cells_cover_viewport_once(self):
+        for width, height, count, columns, rows in (
+            (101, 81, 6, 3, 2), (81, 101, 6, 2, 3),
+            (81, 81, 6, 3, 2), (101, 81, 9, 3, 3), (81, 101, 9, 3, 3),
+        ):
+            with self.subTest(width=width, height=height, count=count):
+                cells = display_presentation._grid_cells(width, height, count)
+                self.assertEqual(len(cells), count)
+                pixels = set()
+                for x, y, w, h in reversed(cells):
+                    self.assertGreater(w, 0)
+                    self.assertGreater(h, 0)
+                    left, top = x - w // 2, y - h // 2
+                    area = {(i, j) for i in range(left, left+w) for j in range(top, top+h)}
+                    self.assertFalse(pixels & area)
+                    pixels.update(area)
+                self.assertEqual(pixels, {(i,j) for i in range(width) for j in range(height)})
+                self.assertEqual(len({c[0] for c in cells}), columns)
+                self.assertEqual(len({c[1] for c in cells}), rows)
+                self.assertEqual(list(reversed(cells)), sorted(cells, key=lambda c: (c[1], c[0])))
+
+    def test_large_grid_progressive_slots_and_final_paint(self):
+        d = self.d
+        d._updateCanvasImage = Mock()
+        for width, height, n in ((101, 81, 6), (81, 101, 6), (101, 81, 9)):
+            cells = display_presentation._grid_cells(width, height, n)
+            for count in range(n - 1, -1, -1):
+                with self.subTest(n=n, count=count, width=width):
+                    d.collage = dict(count=count, numImages=n, scale=1/3)
+                    d.currentImages = [{} for _ in range(n-count)]
+                    d._updateCanvasImage.reset_mock()
+                    d.setImage.reset_mock()
+                    d.createCanvasImages(width/2, height/2, width, height)
+                    visible = cells if count == 0 else cells[count:count+1]
+                    self.assertEqual(d._updateCanvasImage.call_args_list, [
+                        call(-i, x, y, CENTER, clip=(w,h))
+                        for i, (x,y,w,h) in enumerate(visible, 1)
+                    ])
+                    self.assertEqual(d.setImage.call_args_list, [
+                        call(w*.9, h*.9, -i)
+                        for i, (_,_,w,h) in enumerate(visible, 1)
+                    ])
+
     def test_split_photo_clipping_centers_pixels_and_reuses_matching_bounds(self):
         d, m = self.d, self.m
         for size, clip, expected, offset in (

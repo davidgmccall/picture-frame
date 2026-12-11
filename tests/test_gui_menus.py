@@ -107,11 +107,12 @@ class MenuTests(unittest.TestCase):
                     commands = [entry.kwargs for entry in submenu['menu'].add_command.call_args_list]
                     self.assertEqual([command['label'] for command in commands], [
                         'Two-Photo Split', 'Three-Photo Layout', 'Four Photos', 'Five Photos',
-                        'Random Collage',
+                        'Six-Photo Grid', 'Nine-Photo Grid', 'Random Collage',
                     ])
                     for command, layout in zip(commands[:-1], (
                         gui_menus.TWO_PHOTO_SPLIT, gui_menus.THREE_PHOTO_LAYOUT,
                         gui_menus.FOUR_PHOTO_LAYOUT, gui_menus.FIVE_PHOTO_LAYOUT,
+                        gui_menus.SIX_PHOTO_GRID, gui_menus.NINE_PHOTO_GRID,
                     ), strict=True):
                         command['command']()
                         display.forceCollage.assert_called_with(layout=layout)
