@@ -33,7 +33,7 @@ jobs:
       - run: >-
           python -I -c 'from importlib.metadata import version, requires; from source_monitor import SourceMonitor; assert version("dgm-source-monitor") == "1.0.0" and not requires("dgm-source-monitor"); print("Source Monitor 1.0.0 installed")'
       - run: xvfb-run -a -s "-screen 0 1280x1024x24" bash ci/verify_python.bash
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: python-coverage
@@ -54,7 +54,7 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - run: bash ci/verify_javascript.bash
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: javascript-coverage
