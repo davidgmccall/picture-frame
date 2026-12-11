@@ -168,3 +168,68 @@ with sqlite3.connect(sys.argv[1]) as db:
 '''
         subprocess.run([sys.executable,'-c',code,str(self.recipient),str(self.transport),str(self.transport/sm.message_name(data))],env=env,check=True,timeout=15,capture_output=True)
         self.assertEqual(self.deliver()['acknowledged'], 1)
+
+    def test_transaction_ownership_and_rollback(self):
+        self.conn.execute('BEGIN')
+        with self.assertRaisesRegex(ValueError, 'idle connection'), sd._transaction(self.conn):
+            self.fail('Active caller transaction must not be entered')
+        self.assertTrue(self.conn.in_transaction)
+        self.conn.rollback()
+        for early_rollback in (False, True):
+            with self.subTest(early_rollback=early_rollback):
+                with self.assertRaisesRegex(RuntimeError, 'injected'), sd._transaction(self.conn):
+                    self.conn.execute('UPDATE pictures SET show=0')
+                    if early_rollback:
+                        self.conn.rollback()
+                    raise RuntimeError('injected')
+                self.assertFalse(self.conn.in_transaction)
+                self.assertEqual(self.conn.execute('SELECT show FROM pictures').fetchone()[0], 1)
+        with closing(sqlite3.connect(':memory:')) as memory:
+            with self.assertRaisesRegex(ValueError, 'file-backed'):
+                sd.deliver_pending(memory, self.transport, sender='clevo')
+        for limit in (True, 0, 1001):
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, 'batch size'):
+                self.deliver(limit=limit)
+
+    def test_ack_existing_and_racing_publication(self):
+        data = self.message()
+        expected = sd.acknowledgement_bytes(data)
+        path = self.transport / sd.acknowledgement_name(data)
+        real_mkstemp = sd.tempfile.mkstemp
+        path.write_bytes(b'wrong')
+        with self.assertRaisesRegex(ValueError, 'unexpected content'):
+            sd._publish_ack(self.transport, data)
+        self.assertEqual(path.read_bytes(), b'wrong')
+        for contents in (expected, b'wrong'):
+            path.unlink()
+            def racing(*args, **kwargs):
+                result = real_mkstemp(*args, **kwargs)
+                path.write_bytes(contents)
+                return result
+            with self.subTest(contents_match=contents == expected), patch.object(sd.tempfile, 'mkstemp', side_effect=racing):
+                if contents == expected:
+                    self.assertEqual(sd._publish_ack(self.transport, data), path)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'unexpected content'):
+                        sd._publish_ack(self.transport, data)
+                self.assertEqual(path.read_bytes(), contents)
+                self.assertFalse(list(self.transport.glob('*.part')))
+
+    def test_receipt_and_outbox_integrity(self):
+        data = self.message()
+        self.apply(data)
+        other = self.message()
+        with closing(sqlite3.connect(self.recipient)) as conn:
+            route = dict(recipient='raspad', catalog='recipient.db')
+            self.assertIsNone(sd.publish_receipt(conn, self.transport, other, **route))
+            body = sm.decode_message(data)
+            body['changes'] = {'show': True}
+            with self.assertRaisesRegex(ValueError, 'receipt does not match'):
+                sd.publish_receipt(conn, self.transport, sm._encode(body), **route)
+        self.queue(data)
+        with self.conn:
+            self.conn.execute('UPDATE sync_message_outbox SET data=?', (other,))
+        result = self.deliver()
+        self.assertEqual(result['errors'], {sm.decode_message(data)['id']: 'Outbox row does not match message'})
+        self.assertEqual(self.counts()['pending'], 1)
+        self.assertEqual(result['published'], 0)

@@ -1,0 +1,3 @@
+# DB8d.4c.2d — WAL restoration regression tests
+
+Run the existing legacy and synchronization restoration suites in DELETE mode and repeat them with WAL destinations. WAL readers retain their old snapshot during restoration and see the restored data after ending their transaction. Verify inode preservation, integrity, history, duplicate receipts, contention, rollback and process death during reconciliation. The legacy suite exercises restore_catalog; the history suite exercises restore_snapshot directly. No application or logging changes. No production activation. Full regression, mixed-host interoperability and broader crash recovery remain pending.

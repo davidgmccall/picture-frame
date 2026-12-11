@@ -1,5 +1,6 @@
 import fcntl, json, os, sqlite3, tempfile, unittest
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import patch
 from pictureframe import sync_startup_check as s
 
@@ -75,12 +76,95 @@ class StartupIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Activation marker mismatch'):s.execute(self.q,'prepare')
     def test_running_catalog_snapshot_does_not_require_original_hash(self):
         catalog,settings=s.configuration(self.q,self.t.t.root)
-        with sqlite3.connect(catalog) as conn:conn.execute('UPDATE pictures SET lastShownTS=888');conn.commit()
+        with closing(sqlite3.connect(catalog)) as conn:
+            conn.execute('UPDATE pictures SET lastShownTS=888')
+            conn.commit()
         self.assertNotEqual(s.m.sha(catalog),self.t.commit['catalog_sha256'])
         result=s.catalog_status(catalog,settings,self.t.commit); self.assertEqual(result['quick_check'],'ok')
     def test_missing_outbox_blocks_health(self):
         catalog,settings=s.configuration(self.q,self.t.t.root)
         # Simulate deletion after migration; expected count must not shrink.
-        with sqlite3.connect(catalog) as conn:conn.execute('DELETE FROM sync_message_outbox');conn.commit()
+        with closing(sqlite3.connect(catalog)) as conn:
+            conn.execute('DELETE FROM sync_message_outbox')
+            conn.commit()
         expected=dict(self.t.commit,outbox_messages=1)
         with self.assertRaisesRegex(ValueError,'Original outbox messages missing'):s.catalog_status(catalog,settings,expected)
+
+    def test_wal_running_catalog_reads_uncheckpointed_commit(self):
+        catalog,settings=s.configuration(self.q,self.t.t.root)
+        with closing(sqlite3.connect(catalog)) as writer:
+            self.assertEqual(writer.execute('PRAGMA journal_mode=WAL').fetchone()[0],'wal')
+            writer.execute('PRAGMA wal_autocheckpoint=0')
+            writer.execute('UPDATE sync_logical_clock SET counter=counter+1')
+            writer.commit()
+            self.assertGreater(Path(str(catalog)+'-wal').stat().st_size,0)
+            result=s.catalog_status(catalog,settings,self.t.commit)
+            self.assertEqual(result['journal_mode'],'wal')
+            self.assertEqual(result['logical_clock'],self.t.commit['logical_clock']+1)
+            self.assertEqual(result['quick_check'],'ok')
+            self.assertEqual(writer.execute('PRAGMA journal_mode').fetchone()[0],'wal')
+
+    def test_delete_running_catalog_reports_actual_mode(self):
+        catalog,settings=s.configuration(self.q,self.t.t.root)
+        self.assertEqual(s.catalog_status(catalog,settings,self.t.commit)['journal_mode'],'delete')
+
+    def test_configuration_without_original_backup(self):
+        old=self.q['recovery']; old['original_backup_found']=False
+        saved=Path(old['private_directory'])
+        (saved/'result.json').write_text(json.dumps(old))
+        (saved/'recovery.db').unlink()
+        self.assertEqual(s.configuration(self.q,self.t.t.root)[0],self.t.t.catalog)
+
+    def test_valid_and_invalid_outbox_routes(self):
+        catalog,settings=s.configuration(self.q,self.t.t.root)
+        recipient='raspad5'; data=s.sm.new_message(sender='raspad',recipient=recipient,catalog=dict(settings.hosts)[recipient],path='photo.jpg',changes={'show':True})
+        mid=s.sm.decode_message(data)['id']
+        with closing(sqlite3.connect(catalog)) as conn:
+            conn.execute('INSERT INTO sync_message_outbox VALUES (?,?,?,?,?)',(mid,'raspad',data,2,1)); conn.commit()
+            route=s.catalog_status(catalog,settings,self.t.commit)['routes'][recipient]
+            self.assertGreaterEqual(route['acknowledged'],1); self.assertGreaterEqual(route['attempts'],2)
+            conn.execute('UPDATE sync_message_outbox SET attempts=-1 WHERE message_id=?',(mid,)); conn.commit()
+            with self.assertRaisesRegex(ValueError,'Invalid outbox'): s.catalog_status(catalog,settings,self.t.commit)
+
+    def test_startup_retry_and_deadline(self):
+        self.q['prepared']=s.execute(self.q,'prepare')
+        with patch.object(s,'frame_process',side_effect=[ValueError('starting'),(123,'456'),(123,'456')]),patch.object(s,'owns_worker_lock',return_value=True),patch.object(s.time,'monotonic',side_effect=[0,1]),patch.object(s.time,'sleep') as sleep:
+            self.assertTrue(s.execute(self.q,'verify')['worker_lock_owned'])
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],[2,3])
+        with patch.object(s,'frame_process',side_effect=ValueError('still starting')),patch.object(s.time,'monotonic',side_effect=[0,91]),patch.object(s.time,'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError,'still starting'):s.execute(self.q,'verify')
+            sleep.assert_not_called()
+
+
+class StartupAdditionalTests(unittest.TestCase):
+    def test_process_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); file=root/'picture-frame.py'; file.touch()
+            with patch.object(s.c,'processes',return_value=[(os.getpid(),'picture-frame.py',str(file))]):
+                pid,started=s.frame_process(root)
+                self.assertEqual(pid,os.getpid()); self.assertTrue(started.isdigit())
+                with patch.object(s.os,'geteuid',return_value=os.geteuid()+1),self.assertRaisesRegex(ValueError,'another user'):s.frame_process(root)
+
+    def test_log_paths_and_unreadable_log(self):
+        from envconfigparser import parser as ep
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); log=root/'frame.log'; log.touch()
+            with patch.object(ep,'HOSTNAME','raspad'):
+                (root/'picture-frame.ini').write_text('[raspad]\nLOG_FILE = '+str(log)+'\n')
+                self.assertEqual(s.log_path(root,'raspad'),log)
+            checkpoint=s.log_checkpoint(log); log.unlink()
+            self.assertEqual(s.log_delta(checkpoint),{'status':'unavailable'})
+            with patch.object(s.os,'open',side_effect=PermissionError):
+                self.assertEqual(s.log_checkpoint(log)['status'],'unavailable')
+
+    def test_rpc_local_remote_and_checksum(self):
+        import hashlib, subprocess
+        q={'host':'raspad','checkout':'/fixture','source_sha256':{}}
+        with patch.object(s.socket,'gethostname',return_value='raspad'),patch.object(s,'execute',return_value={'ready':True}) as execute:
+            self.assertEqual(s.rpc(q,'prepare'),{'ready':True}); execute.assert_called_once_with(q,'prepare')
+        raw=b'{"ready":true}'
+        with patch.object(s.socket,'gethostname',return_value='clevo'),patch.object(s.subprocess,'run',return_value=subprocess.CompletedProcess([],0,hashlib.sha256(raw).hexdigest().encode()+b'\n'+raw)) as run:
+            self.assertEqual(s.rpc(q,'prepare'),{'ready':True}); compile(run.call_args.kwargs['input'],'<rpc>','exec')
+            run.return_value=subprocess.CompletedProcess([],0,b'bad\n'+raw)
+            with self.assertRaisesRegex(ValueError,'checksum'):s.rpc(q,'prepare')
+            with self.assertRaisesRegex(ValueError,'Unexpected host'):s.rpc(dict(q,host='clevo'),'prepare')

@@ -149,7 +149,7 @@ class AnimationTests(unittest.TestCase):
                 photo.return_value.paste.side_effect = lambda frame: frames.append(
                     (frame.getpixel((0, 0)), frame.getpixel((50, 40))))
                 animation.transition(d, steps=2, view_duration=30, log_exception=self.log)
-                choose.assert_called_once_with(22)
+                choose.assert_called_once_with(26)
                 self.assertEqual(d.animationDuration, 500)
                 start, end, _, _ = d._transition_fade
                 self.assertEqual(start.getpixel((0, 0)), (0, 0, 255))
@@ -227,7 +227,7 @@ class AnimationTests(unittest.TestCase):
     def test_wipe_resize_interrupts_without_copying_another_strip(self):
         d = self.display
         d.transitionId = 12
-        d._transition_wipe = (101, 80), 'incoming', 1, 3, False
+        d._transition_wipe = (101, 80), 'incoming', 1, 3, animation.WIPE_RIGHT
         self.run_transition()
         self.assertEqual((d.transitionId, d.idToDelete), (0, 12))
         self.assertNotIn('_transition_wipe', vars(d))

@@ -89,6 +89,7 @@ class DisplayNavigationTests(unittest.TestCase):
                     d.getBrightness.return_value = 0.5
                     self.assertTrue(d.openImage())
                     self.assertEqual(d.currentImages[-1]["exifOrientation"], 1 if rotation else tag)
+                    self.assertEqual(d.currentImages[-1]["displayBrightness"], 0.5)
                     with source.transpose(transform) as expected, Image.open(Path(directory) / 'cur.png') as web:
                         self.assertEqual(web.size, expected.size)
                         self.assertEqual(web.convert('RGBA').tobytes(), expected.tobytes())

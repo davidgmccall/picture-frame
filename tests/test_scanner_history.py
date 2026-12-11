@@ -201,6 +201,30 @@ class ScannerHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.fetchone('SELECT count(*) FROM people')[0],1)
         self.assertFalse(self.db.conn.in_transaction)
 
+    def test_failed_rename_rechecks_new_synchronization_history(self):
+        self.add_photo()
+        original = self.db.execute
+        error = sqlite3.OperationalError('rename blocked')
+        def fail(*args):
+            original('CREATE TABLE sync_field_versions(path TEXT)')
+            raise error
+        path = '2026/2026-12/photo.jpg'
+        with patch.object(self.db, 'execute', side_effect=fail), \
+                patch.object(self.ns['os'].path, 'exists', return_value=True):
+            self.assertEqual(self.ns['_resolve_legacy_scan_path'](self.db, path), path)
+        self.assertEqual(self.db.fetchone('SELECT path FROM pictures')[0], 'photo.jpg')
+        self.assertTrue(self.db.has_sync_history())
+
+    def test_failed_legacy_rename_retains_original_path(self):
+        self.add_photo()
+        error = sqlite3.OperationalError('rename blocked')
+        with patch.object(self.db, 'execute', side_effect=error), \
+                patch.object(self.ns['os'].path, 'exists', return_value=True):
+            self.assertEqual(self.ns['_resolve_legacy_scan_path'](
+                self.db, '2026/2026-12/photo.jpg'), 'photo.jpg')
+        self.assertFalse(self.db.has_sync_history())
+        self.assertEqual(self.db.fetchone('SELECT path FROM pictures')[0], 'photo.jpg')
+
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

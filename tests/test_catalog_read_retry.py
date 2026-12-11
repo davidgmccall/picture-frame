@@ -104,6 +104,35 @@ class CatalogReadRetryTests(unittest.TestCase):
             finally:
                 self.db.display_handles_catalog_locks.reset(token)
 
+    def test_scanner_recovers_beyond_background_budget(self):
+        with self.writer() as proc:
+            token = self.db.Connection.scanner_reads.set(True)
+            try:
+                retries = []
+                def release_later(delay):
+                    retries.append(delay)
+                    if len(retries) == 5:
+                        self.release(proc)
+                with patch.object(self.db.time, 'sleep', side_effect=release_later):
+                    with self.connect(timeout=0) as conn:
+                        self.assertEqual(conn.fetchone('SELECT name FROM person')[0], 'Alice')
+                self.assertEqual(retries, [0.05] * 5)
+            finally:
+                self.db.Connection.scanner_reads.reset(token)
+        self.db.log_exception.assert_not_called()
+
+    def test_scanner_persistent_lock_is_bounded(self):
+        with self.connect(timeout=0) as conn, self.writer():
+            token = self.db.Connection.scanner_reads.set(True)
+            try:
+                with patch.object(self.db.time, 'sleep') as sleep:
+                    with self.assertRaises(sqlite3.OperationalError):
+                        conn.fetchone('SELECT name FROM person')
+                    self.assertEqual(sleep.call_count, 39)
+            finally:
+                self.db.Connection.scanner_reads.reset(token)
+        self.assertFalse(self.db.Connection.scanner_reads.get())
+
     def test_nonlock_error_is_not_retried(self):
         with self.connect() as conn, patch.object(self.db.time, 'sleep') as sleep:
             with self.assertRaises(sqlite3.OperationalError) as caught:

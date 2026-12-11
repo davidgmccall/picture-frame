@@ -40,50 +40,72 @@ def original_retained(original,live):
 def file_state(path,expected,names):
     try:
         info=path.lstat()
-        if not stat.S_ISREG(info.st_mode):return 'not_regular'
+        if not stat.S_ISREG(info.st_mode):
+            return 'not_regular'
         with os.fdopen(os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW|os.O_CLOEXEC),'rb') as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):return 'not_regular'
-            if f.read(len(expected)+1)!=expected:return 'content_mismatch'
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return 'not_regular'
+            if f.read(len(expected)+1)!=expected:
+                return 'content_mismatch'
         return 'exact' if path.name in names else 'exact_not_listed'
-    except FileNotFoundError:return 'missing'
-    except OSError:return 'unreadable'
+    except FileNotFoundError:
+        return 'missing'
+    except OSError:
+        return 'unreadable'
 
 
 def photo_state(root,path):
     candidates=[path]
-    if path.startswith('CameraUploads/'):candidates.append('Camera Uploads/'+path.removeprefix('CameraUploads/'))
-    elif path.startswith('Camera Uploads/'):candidates.append('CameraUploads/'+path.removeprefix('Camera Uploads/'))
+    if path.startswith('CameraUploads/'):
+        candidates.append('Camera Uploads/'+path.removeprefix('CameraUploads/'))
+    elif path.startswith('Camera Uploads/'):
+        candidates.append('CameraUploads/'+path.removeprefix('Camera Uploads/'))
     found=[]
     for name in candidates:
         try:
             p=(root/name).resolve(strict=True)
-            if not p.is_relative_to(root):return 'outside_root'
-            if not p.is_file():return 'not_regular'
+            if not p.is_relative_to(root):
+                return 'outside_root'
+            if not p.is_file():
+                return 'not_regular'
             found.append(p)
-        except FileNotFoundError:continue
-        except (OSError,RuntimeError):return 'unreadable'
-    if not found:return 'missing'
-    if len(found)>1 and not found[0].samefile(found[1]):return 'ambiguous_alias'
+        except FileNotFoundError:
+            continue
+        except (OSError,RuntimeError):
+            return 'unreadable'
+    if not found:
+        return 'missing'
+    if len(found)>1 and not found[0].samefile(found[1]):
+        return 'ambiguous_alias'
     return 'present'
 
 
 def field_state(conn,body,path):
-    if path is None:return 'missing_catalog_path'
-    if body['version']!=2:return 'unversioned_message'
+    if path is None:
+        return 'missing_catalog_path'
+    if body['version']!=2:
+        return 'unversioned_message'
     expected=(body['logical_clock'],body['sender'],body['event_id'])
     row=conn.execute('SELECT rotation,rotation_mirror,show FROM pictures WHERE path=?',(path,)).fetchone()
     states=[]
     for field,changes in so._groups(body['changes']):
         version=conn.execute('SELECT counter,sender,event_id,value FROM sync_field_versions WHERE path=? AND field=?',(path,field)).fetchone()
-        if version is None or tuple(version[:3])<expected:states.append('not_applied');continue
-        if tuple(version[:3])>expected:states.append('superseded');continue
-        if version[3]!=sm._canonical(changes):states.append('value_mismatch');continue
+        if version is None or tuple(version[:3])<expected:
+            states.append('not_applied')
+            continue
+        if tuple(version[:3])>expected:
+            states.append('superseded')
+            continue
+        if version[3]!=sm._canonical(changes):
+            states.append('value_mismatch')
+            continue
         if field=='rotation':actual=dict(rotation=row[0],rotation_mirror=None if row[1] is None else bool(row[1]))
         elif field=='show':actual=dict(show=bool(row[2])) if row[2] in (0,1) else dict(show=row[2])
         else:actual=dict(keep_text=conn.execute('SELECT 1 FROM text_keeps WHERE path=?',(path,)).fetchone() is not None)
         states.append('exact' if actual==changes else 'value_mismatch')
     for status in ('value_mismatch','not_applied','superseded'):
-        if status in states:return status
+        if status in states:
+            return status
     return 'exact'
 
 
@@ -92,7 +114,8 @@ def db_observations(conn,host,entries):
     for mid,entry in entries.items():
         data=entry['data'].encode('ascii'); body=sm.decode_message(data)
         require(mid==body['id'],'Wrong message identifier')
-        if host not in (body['sender'],body['recipient']):continue
+        if host not in (body['sender'],body['recipient']):
+            continue
         path=sc._resolve_photo(conn,body['path'])
         fields=field_state(conn,body,path)
         evidence=dict(catalog_path_present=path is not None,fields=fields)
@@ -104,14 +127,17 @@ def db_observations(conn,host,entries):
 
 
 def with_read(catalog,fn):
-    for attempt in range(6):
+    attempt=0
+    while True:
         try:
             with closing(s.m.open_read(catalog)) as conn:
                 conn.execute('PRAGMA query_only=ON');conn.execute('BEGIN')
                 return fn(conn)
         except sqlite3.OperationalError as exc:
-            if attempt==5 or not any(x in str(exc).lower() for x in ('busy','locked')):raise
+            if attempt==5 or not any(x in str(exc).lower() for x in ('busy','locked')):
+                raise
             time.sleep(.5)
+            attempt+=1
 
 
 def execute(q,stage):
@@ -139,17 +165,20 @@ def execute(q,stage):
         for mid,row in entries.items():
             data=row['data'].encode('ascii');body=sm.decode_message(data)
             transport[mid]=dict(message=file_state(directory/sm.message_name(data),data,names),ack=file_state(directory/sd.acknowledgement_name(data),sd.acknowledgement_bytes(data),names))
-            if body['recipient']==host:observations[mid]['photo_file']=photo_state(photo_root,body['path'])
+            if body['recipient']==host:
+                observations[mid]['photo_file']=photo_state(photo_root,body['path'])
         expected_names={sm.message_name(row['data'].encode('ascii')) for row in entries.values()}
         value=dict(observations=observations,transport=transport,other_message_files=sum(bool(sm.NAME_PATTERN.fullmatch(n)) and n not in expected_names for n in names))
-    else:raise ValueError('Unknown audit stage')
+    else:
+        raise ValueError('Unknown audit stage')
     require(s.frame_process(root)==identity and s.owns_worker_lock(identity[0],catalog),'Frame/worker changed during observation');s.c.fence_required()
     return dict(host=host,stage=stage,pid=identity[0],**value)
 
 
 def rpc(q,stage):
     host=q['host'];require(host in HOSTS,'Wrong host')
-    if host==socket.gethostname():return execute(q,stage)
+    if host==socket.gethostname():
+        return execute(q,stage)
     code=('import os,sys,json,hashlib\nfrom pathlib import Path\nos.umask(0o077)\nq=json.loads('+repr(json.dumps(q,separators=(',',':')))+')\n'
           'root=Path(q["checkout"]).resolve(strict=True)\nfor n,d in q["source_sha256"].items():\n if hashlib.sha256((root/n).read_bytes()).hexdigest()!=d: raise SystemExit("source mismatch: "+n)\n'
           'sys.path.insert(0,str(root))\nfrom pictureframe.sync_live_audit import execute\nraw=json.dumps(execute(q,'+repr(stage)+'),sort_keys=True).encode()\nsys.stdout.buffer.write(hashlib.sha256(raw).hexdigest().encode()+b"\\n"+raw)\n')
@@ -170,19 +199,31 @@ def analyze(entries,original,observed):
         target=observed[dest]['observations'][mid] if dest in HOSTS else None
         # Sender ack is sampled before the later recipient/transport observations;
         # a receipt with a pending sender is not an inconsistency.
-        if any(v['message'] in bad or v['ack'] in bad for v in views.values()):state='transport_error'
-        elif target is None:state='offline_ack_unverified' if row['acknowledged'] else 'offline_pending_published' if all(v['message']=='exact' for v in views.values()) else 'offline_pending_visibility'
-        elif target['receipt']=='mismatch':state='receipt_mismatch'
-        elif row['acknowledged'] and target['receipt']!='exact':state='ack_without_verified_receipt'
+        if any(v['message'] in bad or v['ack'] in bad for v in views.values()):
+            state='transport_error'
+        elif target is None:
+            state='offline_ack_unverified' if row['acknowledged'] else 'offline_pending_published' if all(v['message']=='exact' for v in views.values()) else 'offline_pending_visibility'
+        elif target['receipt']=='mismatch':
+            state='receipt_mismatch'
+        elif row['acknowledged'] and target['receipt']!='exact':
+            state='ack_without_verified_receipt'
         elif target['receipt']=='exact':
-            if target['fields'] in ('value_mismatch','not_applied'):state='field_value_mismatch'
-            elif target['fields']=='missing_catalog_path':state='receipted_catalog_path_missing'
-            elif row['acknowledged'] and all(v['message']=='exact' and v['ack']=='exact' for v in views.values()):state='delivered'
-            else:state='receipt_waiting_ack_or_visibility'
-        elif views[sender]['message']!='exact':state='sender_publication_not_visible'
-        elif views[dest]['message']!='exact':state='recipient_visibility_pending'
-        elif not target['catalog_path_present']:state='deferred_missing_catalog_'+target['photo_file']
-        else:state='recipient_processing_pending'
+            if target['fields'] in ('value_mismatch','not_applied'):
+                state='field_value_mismatch'
+            elif target['fields']=='missing_catalog_path':
+                state='receipted_catalog_path_missing'
+            elif row['acknowledged'] and all(v['message']=='exact' and v['ack']=='exact' for v in views.values()):
+                state='delivered'
+            else:
+                state='receipt_waiting_ack_or_visibility'
+        elif views[sender]['message']!='exact':
+            state='sender_publication_not_visible'
+        elif views[dest]['message']!='exact':
+            state='recipient_visibility_pending'
+        elif not target['catalog_path_present']:
+            state='deferred_missing_catalog_'+target['photo_file']
+        else:
+            state='recipient_processing_pending'
         report[mid]=dict(original=mid in original,sender=sender,recipient=dest,event_id=b.get('event_id'),path_sha256=hashlib.sha256(b['path'].encode()).hexdigest(),clock=b.get('logical_clock'),attempts=row['attempts'],acknowledged=row['acknowledged'],state=state,views=views,sender_fields=origin['fields'],recipient_evidence=target)
     return report
 
@@ -191,7 +232,8 @@ def verify_new_edit(entries,report,baseline):
     new=set(entries)-set(baseline)
     require(set(baseline)<=set(entries),'Baseline message disappeared')
     for mid in baseline:require(entries[mid]['data']==baseline[mid]['data'],'Baseline message changed')
-    if len(new)!=3:return dict(passed=False,reason='Expected one new three-recipient edit; found '+str(len(new))+' new messages')
+    if len(new)!=3:
+        return dict(passed=False,reason='Expected one new three-recipient edit; found '+str(len(new))+' new messages')
     bodies=[sm.decode_message(entries[mid]['data'].encode('ascii')) for mid in sorted(new)]
     b=bodies[0]
     shared=('sender','path','changes','logical_clock','event_id')
@@ -216,6 +258,7 @@ def coordinate(requests,output,*,baseline=None,call=rpc):
         observed[h]=v;s.c.durable_json(output/('observe-'+h+'.json'),v);print('PASS:',h,'transport and catalog observation',flush=True)
     report=analyze(entries,original,observed)
     summary=dict(original_count=len(original),message_count=len(entries),states=dict(Counter(v['state'] for v in report.values())),routes={h:dict(Counter(v['state'] for v in report.values() if v['sender']==h)) for h in HOSTS},other_message_files={h:observed[h]['other_message_files'] for h in HOSTS})
-    if baseline is not None:summary['edit_verification']=verify_new_edit(entries,report,baseline)
+    if baseline is not None:
+        summary['edit_verification']=verify_new_edit(entries,report,baseline)
     s.c.durable_json(output/'messages.json',entries);s.c.durable_json(output/'evidence.json',report);s.c.durable_json(output/'summary.json',summary)
     return summary

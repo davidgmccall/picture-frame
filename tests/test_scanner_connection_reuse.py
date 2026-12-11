@@ -53,7 +53,7 @@ class ScannerReuseTests(unittest.TestCase):
         nodes = [n for n in self.tree.body if getattr(n, 'name', None) in names]
         self.assertEqual({n.name for n in nodes}, names)
         self.ns = dict(sqlite3=sqlite3, time=time, os=os, re=re, threading=threading,
-                       contextmanager=contextmanager, closing=closing,
+                       contextmanager=contextmanager, closing=closing, ContextVar=ContextVar,
                        display_handles_catalog_locks=ContextVar('gui', default=False),
                        photo_scanner=self.helper, IMPORT_DIR='legacy-transfer', HOSTNAME='test',
                        logger=Mock(), log_exception=Mock())

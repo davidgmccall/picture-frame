@@ -33,7 +33,8 @@ from pictureframe.photo_metadata import (
 from pictureframe.diagnostics import ExceptionReporter
 from pictureframe.log_paths import fallback_log_path
 
-from pictureframe.configuration import ConfigurationError, DATABASE_REQUIRED, load_config
+from pictureframe.configuration import (ConfigurationError, DATABASE_REQUIRED,
+                                        database_journal_mode, load_config)
 try:
     from libxmp.utils import file_to_dict
 except (ImportError, OSError):
@@ -200,6 +201,21 @@ class CursorWrapper:
 class Connection:
     """Picture Info Database Connection"""
 
+    scanner_reads = ContextVar("scanner_reads", default=False)
+    wal_catalog = None
+
+    @classmethod
+    def configure_journal(cls, settings, path):
+        """Only the configured active catalog may be created in WAL mode."""
+        cls.wal_catalog = (os.path.realpath(path)
+                           if database_journal_mode(settings) == 'WAL' else None)
+
+    def _prepare_new_catalog(self, kwargs):
+        if (self.wal_catalog is not None and not kwargs.get('uri')
+                and os.path.realpath(self.path) == self.wal_catalog):
+            from pictureframe.catalog_journal import prepare_wal_catalog
+            prepare_wal_catalog(self.path)
+
     def __init__(self, path, **kwargs):
         self.conn = None
         try:
@@ -212,6 +228,7 @@ class Connection:
                     sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES
                 )
 
+            self._prepare_new_catalog(kwargs)
             self.conn = sqlite3.connect(self.path, **kwargs)
 
             self.conn.row_factory = sqlite3.Row
@@ -421,10 +438,11 @@ class Connection:
     def _read(self, query, params, method=None):
         """Retry only SQLite contention, never replay a read inside a transaction."""
         gui = display_handles_catalog_locks.get()
-        attempts = 1 if gui else 4
+        attempts = 1 if gui else (40 if self.scanner_reads.get() else 4)
         limit_ms = 0 if gui else 250
         try:
-            for attempt in range(attempts):
+            attempt = 0
+            while True:
                 try:
                     return self._read_once(query, params, method, limit_ms)
                 except sqlite3.OperationalError as error:
@@ -432,6 +450,7 @@ class Connection:
                             or self.conn.in_transaction):
                         raise
                     time.sleep(0.05)
+                    attempt += 1
         # pylint: disable=broad-exception-caught
         except Exception as error:
             log_exception(error)
@@ -1197,8 +1216,10 @@ def _store_scanned_picture(condb, path, time_info, names, old_json, *, write_pau
     rotation = old_json["rotate"].get(path, 0)
     # Limit each SQLite busy wait, and retry the whole transaction only after
     # rollback. File I/O, EXIF extraction and logging stay outside this scope.
+    attempts = 40 if condb.scanner_reads.get() else 8
     with condb._read_busy_timeout(250):
-        for attempt in range(8):
+        attempt = 0
+        while True:
             # total_changes includes rolled-back writes, so sample each attempt separately.
             before_changes = conn.total_changes
             try:
@@ -1226,10 +1247,11 @@ def _store_scanned_picture(condb, path, time_info, names, old_json, *, write_pau
                 # A failed rollback must not trigger further work on this connection.
                 if conn.in_transaction:
                     raise
-                if not _is_retryable_lock_error(error) or attempt == 7:
+                if not _is_retryable_lock_error(error) or attempt + 1 == attempts:
                     log_exception(error)
                     raise
                 time.sleep(0.05)
+                attempt += 1
     # Give readers and other writers a scheduling opportunity only after a
     # successful changing commit, with the original busy timeout restored.
     if changed and write_pause:
@@ -1414,11 +1436,16 @@ def main():
         sys.exit(str(exc))
 
     settings = config[HOSTNAME]
+    Connection.configure_journal(settings, settings["FRAME_DB"])
     with scanner_process_lock(settings["FRAME_DB"]) as acquired:
         if not acquired:
             print(f"Skipping picture scan: another scanner holds {settings['FRAME_DB']}", file=sys.stderr)
             return 0
-        return _scan_catalog(settings, name_rules)
+        token = Connection.scanner_reads.set(True)
+        try:
+            return _scan_catalog(settings, name_rules)
+        finally:
+            Connection.scanner_reads.reset(token)
 
 
 def _scanner_connections(frame_db):
@@ -1515,16 +1542,26 @@ def _scan_catalog(settings, name_rules):
     signal.signal(signal.SIGQUIT, quit_cleanly)
 
     ret_val = 0
+    operation = "load legacy settings"
+    started = time.monotonic()
     with _scanner_connections(frame_db) as scan_connection:
         try:
             old_json = photo_scanner.load_legacy_settings(db_load_old_json, frame_file, exclude_file)
 
+            operation = "scan photographs"
+            started = time.monotonic()
             num_files_processed = _scan_files(local_dir, scan_regexp, old_json, scan_connection, name_rules)
 
             logger.info(f"Total Files Processed #{num_files_processed}")
 
+            operation = "finish catalog"
+            started = time.monotonic()
             _finish_scan(local_dir, scan_connection)
+            operation = "publish availability"
+            started = time.monotonic()
             _publish_scan_availability(local_dir, scan_connection)
+            operation = "flag text-only photographs"
+            started = time.monotonic()
             if settings.get("FLAG_TEXT_ONLY", False):
                 try:
                     counts = flag_text_only_batch(frame_db, local_dir, int(settings.get("TEXT_SCAN_LIMIT", 48)),
@@ -1534,6 +1571,8 @@ def _scan_catalog(settings, name_rules):
                 except OSError as exc:
                     logger.warning("Text-only scan unavailable: %s", exc)
 
+            operation = "scan faces"
+            started = time.monotonic()
             if model := settings.get("FACE_SCAN_MODEL"):
                 try:
                     counts = scan_photo_faces(frame_db, local_dir, model,
@@ -1542,6 +1581,12 @@ def _scan_catalog(settings, name_rules):
                 except (OSError, ValueError) as exc:
                     logger.warning("Face scan unavailable: %s", exc)
 
+        except sqlite3.OperationalError as exc:
+            if not is_catalog_locked(exc):
+                raise
+            logger.error("Scan incomplete: database contention during %s (stage elapsed %.3fs): %s",
+                         operation, time.monotonic() - started, exc)
+            ret_val = 1
         except OSError as exc:
             logger.error(f"Scan incomplete: {exc}")
             ret_val = 1

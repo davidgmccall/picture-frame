@@ -55,7 +55,7 @@ class ScannerStressTests(unittest.TestCase):
         nodes=[n for n in tree.body if getattr(n,'name',None) in names]
         self.assertEqual({n.name for n in nodes},names)
         self.ns=dict(sqlite3=sqlite3,time=time,os=os,re=re,threading=threading,
-            contextmanager=contextmanager,closing=closing,display_handles_catalog_locks=ContextVar('gui',default=False),
+            contextmanager=contextmanager,closing=closing,ContextVar=ContextVar,display_handles_catalog_locks=ContextVar('gui',default=False),
             photo_scanner=photo_scanner,IMPORT_DIR=str(self.root/'unused-legacy'),HOSTNAME='a',logger=self.logger,
             log_exception=lambda e,*_:self.errors.append(type(e).__name__),_is_rclone_transfer=lambda _:False,
             read_photo_dimensions=self.dimensions,find_files=lambda directory,_:(directory+f'p{i:05}.jpg' for i in range(N)),

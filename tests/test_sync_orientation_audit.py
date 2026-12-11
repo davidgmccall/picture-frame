@@ -130,3 +130,86 @@ class OrientationAuditTests(unittest.TestCase):
         self.assertEqual(out['effective_orientation_categories'],{'same_effective_orientation':1}); self.assertEqual(out['majority_vote_exif_comparison'],{'matches_exif':2}); self.assertEqual(out['approved'],0)
         self.assertNotIn('private.jpg',json.dumps(out)); self.assertEqual((self.root/'audit').stat().st_mode&0o777,0o700)
         self.assertEqual(out['evidence_sha256']['raspad'],m.sha(self.root/'audit'/'raspad-evidence.json'))
+
+    def test_noncanonical_nonregular_nonlocal_and_changed_photo(self):
+        from pictureframe import sync_migration as m
+        with self.assertRaisesRegex(ValueError,'Noncanonical'):a.photo(self.root,'Camera Uploads/a.jpg')
+        (self.root/'directory').mkdir()
+        self.assertEqual(a.photo(self.root,'directory')['status'],'not_regular')
+        p=self.root/'a.jpg'; image(p,9)
+        self.assertEqual(a.photo(self.root,'a.jpg')['tag_state'],'invalid')
+        with patch.object(m,'local',side_effect=ValueError('nonlocal')):
+            self.assertEqual(a.photo(self.root,'a.jpg')['status'],'unreadable_or_nonlocal')
+        with patch.object(a,'stat_key',side_effect=[(1,),(2,)]):
+            self.assertEqual(a.photo(self.root,'a.jpg')['status'],'changed_during_read')
+        with patch.object(a,'stat_key',side_effect=[(1,),(1,),(2,)]):
+            self.assertEqual(a.photo(self.root,'a.jpg')['status'],'changed_during_read')
+        alias=self.root/'CameraUploads/a.jpg'; alias.parent.mkdir(); image(alias)
+        other=self.root/'Camera Uploads/a.jpg'; other.parent.mkdir(); other.hardlink_to(alias)
+        self.assertEqual(a.photo(self.root,'CameraUploads/a.jpg')['status'],'ok')
+
+    def test_collect_rejects_invalid_preserved_evidence(self):
+        import sys
+        from types import SimpleNamespace
+        from pictureframe import sync_migration as m
+        checkout=self.root/'checkout'; checkout.mkdir()
+        folder=self.root/'inventory'; folder.mkdir()
+        photos=self.root/'photos'; photos.mkdir()
+        (folder/'local.db').write_bytes(b'catalog fixture')
+        (folder/'import.db').write_bytes(b'import fixture')
+        report=dict(format=1,host='raspad',local_sha256=m.sha(folder/'local.db'),imports={'old':{'file':'import.db','sha256':m.sha(folder/'import.db')}})
+        path=folder/'inventory.json'
+        q=dict(host='raspad',checkout=str(checkout),inventory=str(path),paths=[])
+        class Parser(dict):
+            def read(self,name):
+                self['raspad']={'LOCAL_DIR':str(photos)}; return [name]
+        def update(value):
+            path.write_text(json.dumps(value)); q['inventory_sha256']=m.sha(path)
+        update(report)
+        with patch.dict(sys.modules,{'envconfigparser':SimpleNamespace(EnvConfigParser=Parser)}),patch.object(a.socket,'gethostname',return_value='raspad'),patch.object(sys,'path',sys.path.copy()):
+            self.assertEqual(a.fetch(q)['photos'],{})
+            for host in ('clevo','raspad5'):
+                with self.assertRaisesRegex(ValueError,'Wrong host'):a.collect(dict(q,host=host))
+            with self.assertRaisesRegex(ValueError,'inventory differs'):a.collect(dict(q,inventory_sha256='wrong'))
+            for value,expected in [(dict(report,format=2),'identity'),(dict(report,host='raspad5'),'identity'),(dict(report,local_sha256='wrong'),'catalog checksum'),(dict(report,imports={'old':{'file':'../import.db','sha256':'wrong'}}),'copy name')]:
+                update(value)
+                with self.assertRaisesRegex(ValueError,expected):a.collect(q)
+            update(report)
+            with patch.object(Parser,'read',return_value=[]),self.assertRaisesRegex(ValueError,'Missing INI'):a.collect(q)
+            def different(parser,name):
+                parser['raspad']={'LOCAL_DIR':str(photos if name.endswith('picture-frame.ini') else checkout)}; return [name]
+            with patch.object(Parser,'read',different),self.assertRaisesRegex(ValueError,'Photo roots differ'):a.collect(q)
+            for paths in (['a.jpg','a.jpg'],['Camera Uploads/a.jpg']):
+                with self.assertRaisesRegex(ValueError,'Invalid request paths'):a.collect(dict(q,paths=paths))
+
+    def test_summary_without_majority_and_incomplete_evidence(self):
+        review,evidence=sample(); path=review['conflicts'][0]['path']
+        review['conflicts'].append(dict(field='show',path=path,options=[]))
+        review['conflicts'][0]['options'][0]['sources']=['host:raspad','legacy:fixture']
+        result=a.summarize(review,evidence)[0]
+        self.assertEqual(result['rotation_conflicts'],1); self.assertEqual(result['majority_host_pairs'],{})
+        self.assertEqual(result['effective_orientation_categories'],{'incomplete_image_evidence':1})
+        review,evidence=sample()
+        review['conflicts'][0]['options'][0]['value']=[90,None]
+        evidence['raspad']['photos'][path]={'status':'missing'}
+        result=a.summarize(review,evidence)[0]
+        self.assertEqual(result['majority_kind'],{'stored_override':1})
+        self.assertEqual(result['effective_orientation_categories'],{'incomplete_image_evidence':1})
+        self.assertEqual(result['majority_vote_exif_comparison']['no_valid_exif_evidence'],1)
+
+    def test_analyze_rejects_invalid_host_and_photo_evidence(self):
+        from pictureframe import sync_rotation_review as rr
+        review,_=sample(); path=review['conflicts'][0]['path']; missing=next(iter(review['missing']))
+        hashes={h:'a'*64 for h in r.HOSTS}
+        directory=self.root/'review'; directory.mkdir()
+        for h in r.HOSTS:(directory/(h+'.json')).write_text('{}')
+        def fetch(q):
+            return dict(host=q['host'],inventory_sha256=hashes[q['host']],snapshot_sha256='b'*64,photos={p:record() for p in q['paths']})
+        cases=[('host','wrong','host'),('inventory_sha256','wrong','host'),('snapshot_sha256','wrong','host'),('photos',{},'host'),('photos',{path:record(digest='bad'),missing:record()},'photo'),('photos',{path:dict(record(),tag_state='bad'),missing:record()},'photo'),('photos',{path:dict(record(),exif=9),missing:record()},'photo')]
+        with patch.object(rr,'load_review',return_value=(review,'review',hashes)),patch.object(r,'decode',return_value={'local_sha256':'b'*64}):
+            for i,(key,value,message) in enumerate(cases):
+                with self.subTest(key=key,message=message),patch.object(a,'fetch',side_effect=lambda q:dict(fetch(q),**{key:value})):
+                    with self.assertRaisesRegex(ValueError,'Invalid '+message+' evidence'):a.analyze(self.root,directory,self.root/('audit-'+str(i)))
+            with patch.object(a,'fetch',side_effect=lambda q:dict(fetch(q),photos={path:{'status':'missing'},missing:record()})):
+                result=a.analyze(self.root,directory,self.root/'missing-audit')
+                self.assertEqual(result['effective_orientation_categories'],{'incomplete_image_evidence':1})

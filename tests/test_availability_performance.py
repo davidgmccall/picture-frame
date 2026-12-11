@@ -118,3 +118,142 @@ class AvailabilityCacheTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM pictures').fetchone()[0],n)
             self.assertFalse(db.in_transaction)
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
+
+    def test_scan_unstable_root_and_photo(self):
+        row = dict(path='a.jpg', width=None, height=None, dimensions_file_stamp=None)
+        file = self.photos / 'a.jpg'
+        file.touch()
+        result = av.collect(self.catalog, self.photos, [row], lambda _: (1, 1))
+        self.assertEqual(result['unavailable'], {'a.jpg': 'not_regular_or_empty'})
+        self.assertIn('a.jpg', result['signatures'])
+        file.write_bytes(b'old')
+        def changed(filename):
+            Path(filename).write_bytes(b'new content')
+            return (1, 1)
+        self.assertEqual(av.collect(self.catalog, self.photos, [row], changed)['unavailable'],
+                         {'a.jpg': 'changed_during_check'})
+        with self.assertRaisesRegex(OSError, 'Photo root unavailable'):
+            av.collect(self.catalog, file, [], lambda _: (1, 1))
+        def replace_catalog(_):
+            self.catalog.rename(self.root / 'old.db')
+            self.catalog.touch()
+            return (1, 1)
+        with self.assertRaisesRegex(OSError, 'changed during availability scan'):
+            av.collect(self.catalog, self.photos, [row], replace_catalog)
+
+    def test_private_state_size_and_permissions(self):
+        self.publish(['a.jpg'])
+        original = self.state.read_bytes()
+        with patch.object(av, 'MAX_BYTES', 1):
+            self.assertEqual(av.read(self.catalog), (False, ()))
+            with self.assertRaisesRegex(ValueError, 'size limit'):
+                self.publish(['b.jpg'])
+        self.state.parent.chmod(0o755)
+        with self.assertRaisesRegex(OSError, 'not private'):
+            self.publish(['b.jpg'])
+        with self.assertRaisesRegex(OSError, 'not private'):
+            av.record_failure(self.catalog, self.photos, 'b.jpg', None, 'missing')
+        self.state.parent.chmod(0o700)
+        self.assertEqual(self.state.read_bytes(), original)
+        lock = av.runtime_path(self.catalog).with_suffix('.lock')
+        lock.touch(mode=0o644)
+        lock.chmod(0o644)
+        with self.assertRaisesRegex(OSError, 'lock is not private'):
+            av.record_failure(self.catalog, self.photos, 'b.jpg', None, 'missing')
+
+    def test_malformed_private_snapshot_fields(self):
+        import json
+        self.publish(['a.jpg'])
+        original = json.loads(self.state.read_text())
+        for field, value in [('version', 2), ('catalog', 'wrong'), ('catalog_id', [0, 0]),
+                             ('unavailable', []), ('unavailable', {'a.jpg': 7}),
+                             ('root', 7), ('root', 'relative'), ('root_id', {}),
+                             ('root_id', [1]), ('root_id', [True, 1]),
+                             ('signatures', []), ('signatures', {'a.jpg': 1}),
+                             ('signatures', {'a.jpg': [1, 2, 3]}),
+                             ('signatures', {'a.jpg': [1, 2, 3, False]})]:
+            with self.subTest(field=field, value=value):
+                av.publish(self.catalog, dict(original, **{field: value}))
+                self.assertEqual(av.read(self.catalog), (False, ()))
+        av.publish(self.catalog, original)
+        self.assertEqual(av.read(self.catalog), (False, ('a.jpg',)))
+
+    def test_runtime_rejects_invalid_input_and_duplicate_is_noop(self):
+        for path in ('', '../outside', '/outside', 'bad\x00path', None):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                av.record_failure(self.catalog, self.photos, path, None, 'missing')
+        with self.assertRaisesRegex(ValueError, 'reason'):
+            av.record_failure(self.catalog, self.photos, 'a.jpg', None, 'unknown')
+        av.record_failure(self.catalog, self.photos, 'a.jpg', None, 'missing')
+        with patch.object(av, '_publish_private') as publish:
+            av.record_failure(self.catalog, self.photos, 'a.jpg', None, 'missing')
+            publish.assert_not_called()
+        self.assertFalse(av._changed(self.photos, '../outside', None))
+        self.assertFalse(av._changed(self.photos, 'missing.jpg', None))
+
+    def test_new_scan_supersedes_old_runtime_root(self):
+        av.record_failure(self.catalog, self.photos, 'a.jpg', None, 'missing')
+        old = self.photos
+        self.photos = self.root / 'other'
+        self.photos.mkdir()
+        self.publish(['b.jpg'])
+        self.assertEqual(av.read(self.catalog), (False, ('b.jpg',)))
+        old.rmdir()
+        self.assertEqual(av.read(self.catalog), (False, ('b.jpg',)))
+
+    def test_caches_are_bounded_across_catalogs(self):
+        for n in range(10):
+            self.catalog = self.root / f'catalog-{n}.db'
+            self.catalog.touch()
+            self.state = self.root / 'private' / f'scan-{n}.json'
+            self.publish([f'{n}.jpg'])
+            self.assertEqual(av.read(self.catalog), (False, (f'{n}.jpg',)))
+        self.assertEqual(len(av._snapshot_cache), 4)
+        self.assertEqual(len(av._recovery_cache), 8)
+
+    def test_snapshot_read_rejects_races_and_oversized_payload(self):
+        from types import SimpleNamespace
+        self.publish(['a.jpg'])
+        info = self.state.stat()
+        attrs = dict(st_dev=info.st_dev, st_ino=info.st_ino, st_mtime_ns=info.st_mtime_ns,
+                     st_ctime_ns=info.st_ctime_ns, st_size=info.st_size,
+                     st_mode=info.st_mode, st_uid=info.st_uid)
+        with patch.object(av.os, 'fstat', side_effect=[SimpleNamespace(**attrs),
+                SimpleNamespace(**dict(attrs, st_size=info.st_size + 1))]):
+            self.assertEqual(av._private_snapshot(self.catalog, self.state), (None, None))
+        # Model growth that was not reported by either fstat call.
+        small = SimpleNamespace(**dict(attrs, st_size=1))
+        with patch.object(av.os, 'fstat', return_value=small), patch.object(av, 'MAX_BYTES', 2):
+            self.assertEqual(av._private_snapshot(self.catalog, self.state), (None, None))
+
+    def test_runtime_root_identity_failure_is_nonfatal(self):
+        snapshot = {'root': str(self.photos), 'root_id': av.identity(self.photos)}
+        with patch.object(av, 'identity', side_effect=OSError('unavailable')):
+            self.assertFalse(av._root_current(snapshot))
+
+    def test_catalog_replacement_during_failure_recording(self):
+        actual = av.identity
+        calls = []
+        def identity(path):
+            calls.append(path)
+            value = actual(path)
+            if len(calls) == 4:
+                value[1] += 1
+            return value
+        with patch.object(av, 'identity', side_effect=identity):
+            with self.assertRaisesRegex(OSError, 'changed during failure recording'):
+                av.record_failure(self.catalog, self.photos, 'a.jpg', None, 'missing')
+        self.assertFalse(av.runtime_path(self.catalog).exists())
+
+    def test_default_state_is_host_private_and_catalog_specific(self):
+        # Undo the fixture's state_path replacement just for this test.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('availability_paths_test', av.__file__)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with patch.object(module.Path, 'home', return_value=self.root):
+            first = module.state_path(self.catalog)
+            second = module.state_path(self.root / 'other.db')
+        self.assertEqual(first.parent, self.root / '.local/state/picture-frame/availability')
+        self.assertNotEqual(first, second)
+        self.assertEqual(len(first.stem), 64)

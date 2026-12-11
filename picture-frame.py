@@ -1686,6 +1686,7 @@ class Display():
                 if not needs_web or display_brightness == 1:
                     source_resources.close()
                 self._acceptPreparedPicture(origImage)
+                self.currentImages[-1]["displayBrightness"] = display_brightness
                 self.currentImages[-1]["exifOrientation"] = exif_orientation
                 self.currentImages[-1]["manualMirror"] = bool(manual_mirror)
                 if FACE_ZOOM and self.collage["count"] < 0:
@@ -2211,6 +2212,7 @@ def frameMain(argv=None,webServerProcess=None):
         picturesDB5.SKIP_TEXT_ONLY = bool(settings.get("SKIP_TEXT_ONLY", False))
 
         try:
+            picturesDB5.Connection.configure_journal(settings, FRAME_DB)
             _log_frame_startup(webServerProcess)
 
             animate = True

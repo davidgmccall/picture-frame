@@ -8,6 +8,9 @@ from .image_processing import close_temporary
 PUSH_LEFT, PUSH_RIGHT = 17, 18
 CROSSFADE = 19
 WIPE_RIGHT, WIPE_LEFT = 20, 21
+WIPE_DOWN, WIPE_UP, WIPE_CENTER_OUT, WIPE_EDGES_IN = 22, 23, 24, 25
+_WIPE_KINDS = (WIPE_RIGHT, WIPE_LEFT, WIPE_DOWN, WIPE_UP,
+               WIPE_CENTER_OUT, WIPE_EDGES_IN)
 _MAX_FADE_FRAMES = 24
 _MAX_WIPE_FRAMES = 60
 _MAX_SCENE_DURATION_MS = 1000
@@ -154,10 +157,14 @@ def _crossfade_transition(display, canvas_size):
         display._transition_fade = before, after, frame, frames
 
 
-def _start_wipe(display, canvas, image, size, steps, view_duration, from_right):
+def _start_wipe(display, canvas, image, size, steps, view_duration, kind):
     width, height = size
     _, background = display._transition_outgoing
-    frames = min(steps, width, _MAX_WIPE_FRAMES)
+    extent = height if kind in (WIPE_DOWN, WIPE_UP) else width
+    if kind in (WIPE_CENTER_OUT, WIPE_EDGES_IN):
+        # At least one side must expose a pixel on every tick.
+        extent = (extent + 1) // 2
+    frames = min(steps, extent, _MAX_WIPE_FRAMES)
     display.animationDuration = max(1, min(int(view_duration * 50), _MAX_SCENE_DURATION_MS) // frames)
     with closing(_incoming_scene(canvas, size, image)) as scene:
         incoming = _photo(scene)
@@ -166,27 +173,54 @@ def _start_wipe(display, canvas, image, size, steps, view_duration, from_right):
     canvas.tag_lower(backdrop)
     display.transitionImage = PhotoImage(master=canvas, width=width, height=height)
     display.transitionId = canvas.create_image(0, 0, image=display.transitionImage, anchor=NW)
-    display._transition_wipe = size, incoming, 0, frames, from_right
+    display._transition_wipe = size, incoming, 0, frames, kind
+
+
+def _wipe_regions(kind, size, frame, frames):
+    """Yield nonempty newly exposed pixel rectangles (exclusive right/bottom)."""
+    width, height = size
+    vertical = kind in (WIPE_DOWN, WIPE_UP)
+    extent = height if vertical else width
+    previous = (frame - 1) * extent // frames
+    current = frame * extent // frames
+    if kind in (WIPE_LEFT, WIPE_UP):
+        bands = ((extent - current, extent - previous),)
+    elif kind == WIPE_CENTER_OUT:
+        middle = extent // 2
+        left = middle - frame * middle // frames
+        old_left = middle - (frame - 1) * middle // frames
+        right = middle + frame * (extent - middle) // frames
+        old_right = middle + (frame - 1) * (extent - middle) // frames
+        bands = ((left, old_left), (old_right, right))
+    elif kind == WIPE_EDGES_IN:
+        middle = extent // 2
+        left = frame * middle // frames
+        old_left = (frame - 1) * middle // frames
+        right = extent - frame * (extent - middle) // frames
+        old_right = extent - (frame - 1) * (extent - middle) // frames
+        bands = ((old_left, left), (right, old_right))
+    else:
+        bands = ((previous, current),)
+    for lo, hi in bands:
+        if lo < hi:
+            yield (0, lo, width, hi) if vertical else (lo, 0, hi, height)
 
 
 def _wipe_transition(display, canvas_size):
-    size, incoming, frame, frames, from_right = display._transition_wipe
+    size, incoming, frame, frames, kind = display._transition_wipe
     if size != canvas_size:
         cancel_scene_transition(display)
         return
-    width, height = size
-    previous = frame * width // frames
     frame += 1
-    current = frame * width // frames
-    left, right = (width - current, width - previous) if from_right else (previous, current)
-    # Keep both photos fixed. Copy only the newly revealed columns into the
-    # transparent overlay, using Tk's photo-region copy on all supported Tk versions.
+    # Copy only newly revealed pixels; the incoming/outgoing scenes stay fixed.
     target = display.transitionImage
-    target.tk.call(str(target), 'copy', str(incoming), '-from', left, 0, right, height, '-to', left, 0)
+    for left, top, right, bottom in _wipe_regions(kind, size, frame, frames):
+        target.tk.call(str(target), 'copy', str(incoming), '-from',
+                       left, top, right, bottom, '-to', left, top)
     if frame == frames:
         cancel_scene_transition(display)
     else:
-        display._transition_wipe = size, incoming, frame, frames, from_right
+        display._transition_wipe = size, incoming, frame, frames, kind
 
 
 def transition_geometry(kind, width, height, image_width, image_height, steps):
@@ -252,14 +286,13 @@ def _start_transition(display, canvas, image, canvas_size, image_size, steps,
     w, h = image_size
     state = vars(display)
     limit = CROSSFADE if '_transition_outgoing' in state else PUSH_LEFT
-    kind = secrets.randbelow(WIPE_LEFT + 1 if '_transition_fade_source' in state else limit)
+    kind = secrets.randbelow(WIPE_EDGES_IN + 1 if '_transition_fade_source' in state else limit)
     display.animationDuration = max(1, int(view_duration * 50 / steps))
     if kind == CROSSFADE:
         _start_crossfade(display, canvas, image, canvas_size, steps, view_duration)
         return
-    if kind in (WIPE_RIGHT, WIPE_LEFT):
-        _start_wipe(display, canvas, image, canvas_size, steps, view_duration,
-                    from_right=kind == WIPE_LEFT)
+    if kind in _WIPE_KINDS:
+        _start_wipe(display, canvas, image, canvas_size, steps, view_duration, kind)
         return
     if kind in (PUSH_LEFT, PUSH_RIGHT):
         _start_push(display, canvas, image, canvas_size, steps,

@@ -152,3 +152,27 @@ with g.legacy_access() as allowed:
         self.assertFalse(self.state.exists())
         self.assertTrue(self.allowed())
         self.assertFalse((self.state/'blocked').exists())
+
+
+    def test_directory_symlink_and_filesystem_change_rejected(self):
+        target = Path(self.tmp.name)/'target'
+        target.mkdir(mode=0o700)
+        self.state.symlink_to(target, target_is_directory=True)
+        with self.assertRaisesRegex(gate.LegacySyncBlocked, 'Unsafe legacy interlock'):
+            self.allowed()
+        self.state.unlink()
+        with patch('pictureframe.sync_worker.filesystem_type', side_effect=['ext4', 'nfs']):
+            with self.assertRaisesRegex(gate.LegacySyncBlocked, 'Unsafe legacy interlock'):
+                self.allowed()
+        self.assertFalse((self.state/'gate.lock').exists())
+
+    def test_nonregular_lock_rejected_and_descriptor_closed(self):
+        import stat
+        from types import SimpleNamespace
+        self.state.mkdir(mode=0o700)
+        with patch.object(gate.os, 'fstat', return_value=SimpleNamespace(st_mode=stat.S_IFIFO)), \
+                patch.object(gate.os, 'close', wraps=os.close) as close:
+            with self.assertRaisesRegex(gate.LegacySyncBlocked, 'Invalid legacy lock'):
+                with gate._lock(self.state, gate.fcntl.LOCK_SH):
+                    self.fail('nonregular lock accepted')
+            close.assert_called_once()

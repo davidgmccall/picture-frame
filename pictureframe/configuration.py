@@ -106,6 +106,17 @@ def _validate_option(key, value):
         raise ValueError('Invalid numeric range or type')
 
 
+def database_journal_mode(section):
+    """Return the optional creation policy, not the current database mode."""
+    try:
+        value = section.get('DATABASE_JOURNAL_MODE', 'DELETE')
+        if isinstance(value, str) and value.strip().upper() in ('DELETE', 'WAL'):
+            return value.strip().upper()
+    except _VALUE_ERRORS:
+        pass
+    raise ConfigurationError('Invalid DATABASE_JOURNAL_MODE: expected DELETE or WAL')
+
+
 def load_config(script_path, hostname, required, parser_factory=None):
     """Read the adjacent INI, retaining EnvConfigParser value conversion."""
     path = Path(script_path).absolute().with_suffix('.ini')
@@ -125,6 +136,10 @@ def load_config(script_path, hostname, required, parser_factory=None):
     problems = _required_option_problems(section, required)
     if problems:
         raise ConfigurationError(f"Configuration {path} [{hostname}]: " + '; '.join(problems))
+    try:
+        database_journal_mode(section)
+    except ConfigurationError as exc:
+        raise ConfigurationError(f"Configuration {path} [{hostname}]: {exc}") from None
     return parser
 
 

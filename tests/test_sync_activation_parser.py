@@ -58,3 +58,18 @@ class ParserActivationTests(unittest.TestCase):
             self.assertTrue(gate.marker().exists()); self.assertEqual(x.m.sha(t.t.catalog),t.commit['catalog_sha256'])
             for name in x.NAMES:
                 self.assertTrue(x.typed(t.t.root,name,'raspad',t.t.catalog,t.proposal).enabled)
+
+    def test_fresh_preflight_and_unknown_stage(self):
+        t = self.t
+        t.q.update(recovered=False, cutover_dir=str(t.folder))
+        with patch.object(x.a, 'execute', return_value=dict(t.expected, activation_ready=True)):
+            with self.assertRaisesRegex(ValueError, 'Fresh activation preflight differs'):
+                x.execute(t.q, 'prepare')
+        with patch.object(x.a, 'execute', return_value=t.expected) as preflight:
+            result = x.execute(t.q, 'prepare')
+        self.assertFalse(result['authorized'])
+        preflight.assert_called_once()
+        with self.assertRaisesRegex(ValueError, 'Unknown activation stage'):
+            x.execute(t.q, 'unknown')
+        self.assertFalse(gate.marker().exists())
+        self.assertEqual(x.m.sha(t.t.catalog), t.commit['catalog_sha256'])

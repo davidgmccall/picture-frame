@@ -19,7 +19,10 @@ from pictureframe import sync_orientation_audit as a, sync_restore as restore
 
 
 def durable_json(path, data):
-    with path.open('x', encoding='utf-8') as stream:
+    # Recovery records may contain private paths and edit intents.
+    # Do not depend on the caller's process umask for confidentiality.
+    with open(path, 'x', encoding='utf-8',
+              opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
         json.dump(data, stream, sort_keys=True, indent=2)
         stream.write('\n'); stream.flush(); os.fsync(stream.fileno())
     sync_dir(path.parent)
@@ -51,19 +54,22 @@ def processes():
 
 
 def quiet():
-    if processes(): raise RuntimeError('A frame, scanner or photo synchronization process is running')
+    if processes():
+        raise RuntimeError('A frame, scanner or photo synchronization process is running')
 
 
 def stop_frame(checkout):
     found = processes()
     if any(n != 'picture-frame.py' for _,n,_ in found):
         raise RuntimeError('Scanner or photo synchronization is active; do not interrupt it')
-    if len(found)>1: raise RuntimeError('Multiple frame processes; stop them manually')
+    if len(found)>1:
+        raise RuntimeError('Multiple frame processes; stop them manually')
     for pid, _, arg in found:
         proc=Path('/proc')/str(pid)
         # Linux pidfd prevents signaling a recycled PID. Refuse other users or other checkouts.
         with closing_pidfd(pid) as fd:
-            if proc.stat().st_uid!=os.geteuid(): raise RuntimeError('Frame process belongs to another user')
+            if proc.stat().st_uid!=os.geteuid():
+                raise RuntimeError('Frame process belongs to another user')
             if not any(x[0]==pid and x[1]=='picture-frame.py' and x[2]==arg for x in processes()):
                 raise RuntimeError('Process identity changed')
             script=(proc/'cwd'/arg).resolve(strict=True)
@@ -74,7 +80,8 @@ def stop_frame(checkout):
             signal.pidfd_send_signal(fd, signal.SIGTERM)
     deadline=time.monotonic()+30
     while processes():
-        if time.monotonic()>=deadline: raise RuntimeError('Frame did not stop or was restarted by supervisor')
+        if time.monotonic()>=deadline:
+            raise RuntimeError('Frame did not stop or was restarted by supervisor')
         time.sleep(.25)
     # Allow an immediate automatic restart to become visible.
     time.sleep(2); quiet()
@@ -91,19 +98,23 @@ def closing_pidfd(pid):
 def scanner_guard(catalog):
     fd=os.open(str(catalog.resolve(strict=True))+'.scan.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode): raise ValueError('Invalid scanner lock')
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('Invalid scanner lock')
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         yield
     finally: os.close(fd)
 
 
 def fence_required():
-    if not gate._blocked(gate._directory()): raise RuntimeError('Legacy fence missing')
+    if not gate._blocked(gate._directory()):
+        raise RuntimeError('Legacy fence missing')
 
 
 def imports(transfer, expected, output=None):
-    if m.sync_worker.filesystem_type(transfer)!='fuse.rclone': raise ValueError('Transfer mount changed')
-    if m.import_names(transfer)!=sorted(expected): raise ValueError('Legacy import manifest changed')
+    if m.sync_worker.filesystem_type(transfer)!='fuse.rclone':
+        raise ValueError('Transfer mount changed')
+    if m.import_names(transfer)!=sorted(expected):
+        raise ValueError('Legacy import manifest changed')
     for i,(name,item) in enumerate(sorted(expected.items())):
         src=transfer/name; m.sidecars(src)
         if output is not None:
@@ -114,14 +125,17 @@ def imports(transfer, expected, output=None):
         elif not stat.S_ISREG(src.lstat().st_mode) or m.sha(src)!=item['sha256']:
             raise ValueError('Legacy import content changed')
         m.sidecars(src)
-    if m.import_names(transfer)!=sorted(expected): raise ValueError('Legacy import manifest changed')
+    if m.import_names(transfer)!=sorted(expected):
+        raise ValueError('Legacy import manifest changed')
 
 
 def identity(request):
     host=request['host']; checkout=Path(request['checkout']).resolve(strict=True)
-    if host not in r.HOSTS or socket.gethostname()!=host: raise ValueError('Wrong host')
+    if host not in r.HOSTS or socket.gethostname()!=host:
+        raise ValueError('Wrong host')
     for name,digest in request['source_sha256'].items():
-        if m.sha(checkout/name)!=digest: raise ValueError('Installed source mismatch: '+name)
+        if m.sha(checkout/name)!=digest:
+            raise ValueError('Installed source mismatch: '+name)
     catalog,transfer,photos=p.config(checkout,host)
     m.local(catalog); m.local(photos)
     if catalog.name!=request['roster'][host] or request['evidence']['host']!=host:
@@ -140,7 +154,8 @@ def result(request, stage, **kw):
 
 def matching(path, request, stage):
     data=read_json(path)
-    if data['stage']!=stage or data['request_sha256']!=request_digest(request): raise ValueError('Stage identity mismatch')
+    if data['stage']!=stage or data['request_sha256']!=request_digest(request):
+        raise ValueError('Stage identity mismatch')
     return data
 
 
@@ -149,7 +164,8 @@ def backup_locked(catalog, output, expected):
     target=output/'recovery.db'
     m.sidecars(catalog)
     with closing(sqlite3.connect(catalog.as_uri()+'?mode=rw',uri=True,timeout=0)) as conn:
-        if conn.execute('PRAGMA journal_mode').fetchone()[0]!='delete': raise ValueError('Not DELETE mode')
+        if conn.execute('PRAGMA journal_mode').fetchone()[0]!='delete':
+            raise ValueError('Not DELETE mode')
         conn.execute('BEGIN IMMEDIATE')
         try:
             quiet(); fence_required(); m.sidecars(catalog)
@@ -166,17 +182,21 @@ def backup_locked(catalog, output, expected):
 
 def verify_photos(photos,evidence):
     for path,old in sorted(evidence['photos'].items()):
-        if a.photo(photos,path)!=old: raise ValueError('Photo evidence changed')
+        if a.photo(photos,path)!=old:
+            raise ValueError('Photo evidence changed')
 
 
 def execute(request, stage):
     checkout,catalog,transfer,photos,output=identity(request)
     host=request['host']; digest=request['plan_sha256']; report=request['reports'][host]
     if stage=='check':
-        if gate._blocked(gate._directory()) or output.exists(): raise RuntimeError('Existing cutover state; recovery review required')
-        if any(n != 'picture-frame.py' for _,n,_ in processes()): raise RuntimeError('Scanner or photo synchronization active')
+        if gate._blocked(gate._directory()) or output.exists():
+            raise RuntimeError('Existing cutover state; recovery review required')
+        if any(n != 'picture-frame.py' for _,n,_ in processes()):
+            raise RuntimeError('Scanner or photo synchronization active')
         with closing(m.open_read(catalog)) as conn:
-            if conn.execute('PRAGMA journal_mode').fetchone()[0]!='delete': raise ValueError('Not DELETE mode')
+            if conn.execute('PRAGMA journal_mode').fetchone()[0]!='delete':
+                raise ValueError('Not DELETE mode')
         imports(transfer,report['imports'])
         return result(request,stage)
     if stage=='stop':
@@ -188,29 +208,36 @@ def execute(request, stage):
         data=result(request,stage,legacy_fence_active=True)
         durable_json(output/'stopped.json',data); return data
     matching(output/'stopped.json',request,'stop')
-    if not output.is_dir() or output.is_symlink(): raise ValueError('Unsafe output directory')
+    if not output.is_dir() or output.is_symlink():
+        raise ValueError('Unsafe output directory')
     with scanner_guard(catalog), restore.restore_guard(catalog):
         fence_required(); quiet()
         if stage=='prepare':
-            if (output/'prepared.json').exists(): raise ValueError('Already prepared')
+            if (output/'prepared.json').exists():
+                raise ValueError('Already prepared')
             backup=backup_locked(catalog,output,report['local_rows'])
             imports(transfer,report['imports'],output)
             verify_photos(photos,request['evidence'])
             imports(transfer,report['imports']); quiet(); fence_required()
-            if m.sha(catalog)!=backup: raise ValueError('Catalog changed after recovery backup')
+            if m.sha(catalog)!=backup:
+                raise ValueError('Catalog changed after recovery backup')
             data=result(request,stage,backup_sha256=backup,photo_paths_checked=len(request['evidence']['photos']),legacy_fence_active=True)
             durable_json(output/'prepared.json',data); return data
-        if stage!='commit': raise ValueError('Unknown stage')
+        if stage!='commit':
+            raise ValueError('Unknown stage')
         prepared=matching(output/'prepared.json',request,'prepare')
-        if (output/'commit-intent.json').exists(): raise RuntimeError('Commit already attempted; inspect recovery records')
-        if m.sha(output/'recovery.db')!=prepared['backup_sha256']: raise ValueError('Recovery backup changed')
+        if (output/'commit-intent.json').exists():
+            raise RuntimeError('Commit already attempted; inspect recovery records')
+        if m.sha(output/'recovery.db')!=prepared['backup_sha256']:
+            raise ValueError('Recovery backup changed')
         verify_photos(photos,request['evidence'])
         imports(transfer,report['imports']); quiet()
         m.sidecars(catalog)
         durable_json(output/'commit-intent.json',result(request,'commit-intent',backup_sha256=prepared['backup_sha256']))
         def before():
             quiet(); fence_required()
-            if m.sha(catalog)!=prepared['backup_sha256']: raise ValueError('Catalog changed since preparation')
+            if m.sha(catalog)!=prepared['backup_sha256']:
+                raise ValueError('Catalog changed since preparation')
         def checkpoint():
             quiet(); fence_required()
         with closing(sqlite3.connect(catalog.as_uri()+'?mode=rw',uri=True,timeout=0)) as conn:
@@ -230,7 +257,8 @@ def execute(request, stage):
 
 def rpc(request,stage):
     host=request['host']
-    if host not in r.HOSTS: raise ValueError('Unexpected host')
+    if host not in r.HOSTS:
+        raise ValueError('Unexpected host')
     if host==socket.gethostname(): return execute(request,stage)
     # Validate code before import, keep inventory and plan off command line.
     code=('import os,sys,json,hashlib\nfrom pathlib import Path\nos.umask(0o077)\n'
@@ -250,12 +278,14 @@ def rpc(request,stage):
     print(datetime.now().astimezone().isoformat(), ' '.join(argv),stage,flush=True)
     proc=subprocess.run(argv,input=code.encode(),stdout=subprocess.PIPE,check=True,timeout=1800)
     header,sep,raw=proc.stdout.partition(b'\n')
-    if not sep or header!=r.digest(raw).encode(): raise ValueError('Remote response checksum mismatch')
+    if not sep or header!=r.digest(raw).encode():
+        raise ValueError('Remote response checksum mismatch')
     return json.loads(raw)
 
 
 def coordinate(requests, output, *, call=rpc):
-    if set(requests)!=set(r.HOSTS): raise ValueError('Unexpected host roster')
+    if set(requests)!=set(r.HOSTS):
+        raise ValueError('Unexpected host roster')
     m.local(output.parent)
     output.mkdir(mode=0o700,exist_ok=False); sync_dir(output.parent)
     results={}
@@ -265,7 +295,8 @@ def coordinate(requests, output, *, call=rpc):
             request=requests[host]
             durable_json(output/f'{stage}-{host}-intent.json',result(request,stage+'-intent'))
             value=call(request,stage)
-            if any(value.get(k)!=v for k,v in result(request,stage).items()): raise ValueError('Response identity mismatch')
+            if any(value.get(k)!=v for k,v in result(request,stage).items()):
+                raise ValueError('Response identity mismatch')
             durable_json(output/f'{stage}-{host}.json',value)
             results[stage][host]=value
             if stage in ('stop','prepare','commit') and value.get('legacy_fence_active') is not True:

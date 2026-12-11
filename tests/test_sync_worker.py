@@ -180,3 +180,120 @@ class WorkerTests(unittest.TestCase):
     def test_mount_parser_actual_local_filesystem(self):
         self.mount.stop()
         self.assertIn(sw.filesystem_type(self.a.path),sw._LOCAL_FILESYSTEMS)
+
+    def test_mount_parser_rejects_missing_and_ambiguous_mounts(self):
+        from unittest.mock import mock_open
+        self.mount.stop()
+        with patch.object(sw, 'open', mock_open(read_data='1 2 0:1 / /unrelated rw - ext4 dev rw\n'), create=True):
+            with self.assertRaisesRegex(OSError, 'identify'):
+                sw.filesystem_type(self.a.path)
+        mount = str(self.root).replace(' ', r'\040')
+        lines = ''.join(f'1 2 0:1 / {mount} rw - {kind} dev rw\n' for kind in ('ext4', 'tmpfs'))
+        with patch.object(sw, 'open', mock_open(read_data=lines), create=True):
+            with self.assertRaisesRegex(OSError, 'Ambiguous'):
+                sw.filesystem_type(self.a.path)
+        escaped = self.root / 'with space'
+        escaped.mkdir()
+        with patch.object(sw, 'open', mock_open(read_data=f'1 2 0:1 / {mount}/with\\040space rw - tmpfs dev rw\n'), create=True):
+            self.assertEqual(sw.filesystem_type(escaped), 'tmpfs')
+
+    def test_disabled_wrong_catalog_and_stop(self):
+        from dataclasses import replace
+        self.a.settings = replace(self.a.settings, enabled=False)
+        self.assertFalse(self.a.start())
+        self.assertEqual(self.a.cycle()['errors'], 0)
+        self.assertTrue(self.a.stop())
+        self.a.thread = threading.current_thread()
+        self.assertFalse(self.a.stop())
+        self.a.settings = replace(self.a.settings, enabled=True, catalog='wrong.db')
+        self.a.stop_event.clear()
+        with self.assertRaisesRegex(ValueError, 'filename mismatch'):
+            self.a.cycle()
+        self.a.path = self.root
+        with self.assertRaisesRegex(ValueError, 'existing local catalog'):
+            self.a.cycle()
+
+    def test_stop_boundaries_and_invalid_transfer_directory(self):
+        self.a.stop_event.set()
+        self.assertEqual(self.a.cycle()['published'], 0)
+        self.a.stop_event.clear()
+        self.remote.rmdir()
+        self.remote.touch()
+        with self.assertRaisesRegex(OSError, 'rclone'):
+            self.a.cycle()
+        self.remote.unlink(); self.remote.mkdir()
+        def reconcile(*args):
+            self.a.stop_event.set()
+            return {'b': 'frame.db'}
+        with patch.object(sr, 'reconcile', side_effect=reconcile), patch.object(sd, 'deliver_pending') as deliver:
+            self.assertEqual(self.a.cycle()['published'], 0)
+            deliver.assert_not_called()
+        self.a.stop_event.clear()
+        def deliver(*args, **kwargs):
+            self.a.stop_event.set()
+            return dict(published=1, acknowledged=0, errors=['failure'])
+        with patch.object(sd, 'deliver_pending', side_effect=deliver), patch.object(self.a, '_receive') as receive:
+            self.assertEqual(self.a.cycle()['errors'], 1)
+            receive.assert_not_called()
+
+    def test_receive_rejects_nonregular_and_misnamed_files(self):
+        path, data = self.publish()
+        path.unlink(); path.mkdir()
+        self.assertEqual(self.a.cycle()['errors'], 1)
+        path.rmdir()
+        other, _ = self.publish(show=True)
+        other.rename(path)
+        self.assertEqual(self.a.cycle()['errors'], 1)
+        self.assertEqual(self.value(self.a), 1)
+
+    def test_receive_stop_boundaries(self):
+        self.publish()
+        result = dict(applied=0, errors=0)
+        with closing(sqlite3.connect(self.a.path)) as conn:
+            self.a.stop_event.set()
+            self.a._receive(conn, self.remote, {'b'}, 1, result)
+            self.assertEqual(result, dict(applied=0, errors=0))
+            self.a.stop_event.clear()
+            decode = sm.decode_message
+            def decode_and_stop(data):
+                self.a.stop_event.set()
+                return decode(data)
+            with patch.object(sm, 'decode_message', side_effect=decode_and_stop), patch.object(sw.sync_consumer, 'consume_message') as consume:
+                self.a._receive(conn, self.remote, {'b'}, 1, result)
+                consume.assert_not_called()
+            self.a.stop_event.clear()
+            def consume_and_stop(*args, **kwargs):
+                self.a.stop_event.set()
+                return 'applied'
+            with patch.object(sw.sync_consumer, 'consume_message', side_effect=consume_and_stop), patch.object(sd, 'publish_receipt') as receipt:
+                self.a._receive(conn, self.remote, {'b'}, 1, result)
+                receipt.assert_not_called()
+            self.assertEqual(result['applied'], 1)
+
+    def test_application_worker_lifecycle_and_error_reporting(self):
+        display = SimpleNamespace()
+        with patch.object(se, 'application_settings', return_value=self.a.settings) as settings, patch.object(sw, 'SyncWorker', return_value=self.a), patch.object(self.a, 'start') as start:
+            sw.start_application_worker(display, {}, 'a', self.a.path, self.logger)
+            sw.start_application_worker(display, {}, 'a', self.a.path, self.logger)
+            start.assert_called_once(); settings.assert_called_once()
+        with patch.object(self.a, 'stop', return_value=False):
+            sw.stop_application_worker(display)
+            self.logger.error.assert_called_once()
+        with patch.object(self.a, 'stop', return_value=True):
+            sw.stop_application_worker(display)
+            self.logger.error.assert_called_once()
+        self.logger.reset_mock()
+        def cycle():
+            self.a.stop_event.set()
+            return {'errors': 1}
+        with patch.object(self.a, 'cycle', side_effect=cycle):
+            self.a._run()
+        self.logger.error.assert_called_once_with('Synchronization deferred: %s', 'one or more message operations failed')
+        self.a._report('one or more message operations failed')
+        self.logger.error.assert_called_once()
+        self.logger.reset_mock()
+        self.a._report(None)
+        self.logger.info.assert_called_once_with('Synchronization worker recovered')
+        self.a._report('')
+        self.logger.info.assert_called_once()
+        self.logger.error.assert_not_called()

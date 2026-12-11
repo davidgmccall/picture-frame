@@ -3,7 +3,7 @@ from pathlib import Path
 import sqlite3
 from contextlib import closing
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pictureframe import sync_activation_preflight as a, sync_production_cutover as c, sync_migration as m
 from pictureframe import sync_reconcile as r
 import test_sync_production_cutover as f
@@ -69,3 +69,107 @@ class ActivationPreflightTests(unittest.TestCase):
         requests,call=self.coordinator(); out=self.root/'review-activation'; requests['raspad']['committed']['deferred_paths']=1
         with self.assertRaisesRegex(ValueError,'Incoming deferred'):a.coordinate(requests,out,call=call)
         self.assertFalse((out/'summary.json').exists())
+
+    def test_source_manifest_accepts_exact_bytes_and_rejects_drift(self):
+        source = self.root/'source.py'
+        source.write_text('# test source\n')
+        self.request['source_sha256'] = {source.name: m.sha(source)}
+        self.assertFalse(self.check()['activation_ready'])
+        source.write_text('# changed source\n')
+        with self.assertRaisesRegex(ValueError, 'Installed source mismatch'):
+            self.check()
+
+    def test_deferred_messages_from_real_baseline(self):
+        catalog, result = self.fixture.fixture.stage('framepi5')
+        expected = dict(result, host='framepi5', catalog_sha256=m.sha(catalog))
+        before = m.sha(catalog)
+        self.assertEqual(a.verify_catalog(catalog, expected, self.fixture.roster), {'raspad': 1})
+        self.assertEqual(m.sha(catalog), before)
+        with closing(sqlite3.connect(catalog)) as conn:
+            conn.execute('UPDATE sync_message_outbox SET attempts=1')
+            conn.commit()
+        expected['catalog_sha256'] = m.sha(catalog)
+        with self.assertRaisesRegex(ValueError, 'Invalid baseline outbox'):
+            a.verify_catalog(catalog, expected, self.fixture.roster)
+
+    def test_catalog_change_during_verification(self):
+        before = m.sha(self.catalog)
+        with patch.object(m, 'sha', side_effect=[before, 'changed']):
+            with self.assertRaisesRegex(ValueError, 'Catalog changed during verification'):
+                a.verify_catalog(self.catalog, self.committed, self.fixture.roster)
+
+    def test_rpc_local_dispatch_and_unknown_host(self):
+        with patch.object(a, 'execute', return_value={'local': True}) as execute, \
+                patch.object(a.subprocess, 'run') as run:
+            self.assertEqual(a.rpc(self.request), {'local': True})
+            execute.assert_called_once_with(self.request)
+            with self.assertRaisesRegex(ValueError, 'Unexpected host'):
+                a.rpc(dict(self.request, host='unknown'))
+            run.assert_not_called()
+
+    def test_rpc_remote_checksum_and_transport_failure(self):
+        import subprocess
+        request = dict(self.request, host='raspad5')
+        raw = json.dumps({'host': 'raspad5', 'activation_ready': False}).encode()
+        response = r.digest(raw).encode() + b'\n' + raw
+        with patch.object(a.subprocess, 'run', return_value=Mock(stdout=response)) as run:
+            self.assertEqual(a.rpc(request), json.loads(raw))
+            args, kwargs = run.call_args
+            self.assertEqual(args[0][-2:], ['dgmpi@raspad5', 'python3 -B -'])
+            self.assertTrue(kwargs['check'])
+            self.assertEqual(kwargs['timeout'], 600)
+            compile(kwargs['input'], '<remote-preflight>', 'exec')
+            for bad in (raw, b'bad\n'+raw):
+                with self.subTest(response=bad):
+                    run.return_value = Mock(stdout=bad)
+                    with self.assertRaisesRegex(ValueError, 'Remote result checksum'):
+                        a.rpc(request)
+            run.side_effect = subprocess.TimeoutExpired('ssh', 600)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                a.rpc(request)
+
+    def test_coordinator_counts_and_invalid_routes(self):
+        requests, call = self.coordinator()
+        requests['raspad']['committed']['outbox_messages'] = 2
+        requests['raspad5']['committed']['deferred_paths'] = 2
+        def with_route(req, route='raspad5', count=2):
+            value = call(req)
+            if req['host'] == 'raspad':
+                value['pending_by_recipient'] = {route: count}
+            return value
+        out = self.root/'valid-routes'
+        a.coordinate(requests, out, call=with_route)
+        summary = json.loads((out/'summary.json').read_text())
+        self.assertEqual(summary['received'], {'raspad': 0, 'raspad5': 2, 'framepi5': 0})
+        self.assertFalse(summary['activation_ready'])
+        for i, (recipient, count, error) in enumerate((
+            ('raspad', 2, 'Unexpected deferred route'),
+            ('unknown', 2, 'Unexpected deferred route'),
+            ('raspad5', True, 'Unexpected deferred route'),
+            ('raspad5', 0, 'Unexpected deferred route'),
+            ('raspad5', 1, 'Deferred count mismatch'),
+        )):
+            with self.subTest(recipient=recipient, count=count):
+                out = self.root/f'invalid-route-{i}'
+                with self.assertRaisesRegex(ValueError, error):
+                    a.coordinate(requests, out, call=lambda req: with_route(req, recipient, count))
+                self.assertFalse((out/'summary.json').exists())
+
+    def test_coordinator_rejects_unsafe_or_mismatched_response(self):
+        requests, call = self.coordinator()
+        cases = (
+            ('host', 'wrong', 'Host result identity'),
+            ('activation_ready', True, 'Unsafe host result'),
+            ('production_modified', True, 'Unsafe host result'),
+            ('legacy_fence_active', False, 'Unsafe host result'),
+            ('proposal', {'SYNC_ENABLED': True}, 'Unsafe host result'),
+            ('proposal', {'SYNC_ENABLED': False, 'SYNC_HOSTS': []}, 'Proposed roster mismatch'),
+        )
+        for i, (key, value, error) in enumerate(cases):
+            with self.subTest(key=key, value=value):
+                out = self.root/f'bad-response-{i}'
+                with self.assertRaisesRegex(ValueError, error):
+                    a.coordinate(requests, out, call=lambda req: dict(call(req), **{key: value}))
+                self.assertFalse((out/'summary.json').exists())
+        with self.assertRaisesRegex(ValueError, 'Unexpected online roster'):
+            a.coordinate({'raspad': requests['raspad']}, self.root/'partial-roster', call=call)

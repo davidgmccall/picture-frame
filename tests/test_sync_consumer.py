@@ -177,5 +177,62 @@ sc.consume_file(conn,sys.argv[2],recipient='framepi5',catalog=Path(sys.argv[1]).
         self.assertEqual(sc.consume_file(self.conn,file,**self.route),sc.APPLIED)
         self.assertEqual(self.receipts(),1)
 
+    def test_receipt_rechecked_after_lock(self):
+        from unittest.mock import patch, MagicMock
+        data = self.message()
+        self.assertEqual(self.apply(data), sc.APPLIED)
+        body = sm.decode_message(data); body['changes'] = {'show':True}
+        conflict = sm._encode(body)
+        for payload in (data, conflict):
+            proxy = MagicMock(wraps=self.conn)
+            reads = []
+            def execute(sql, *args):
+                if 'SELECT sha256 FROM sync_message_receipts' in sql:
+                    reads.append(sql)
+                    if len(reads) == 1:
+                        cursor = MagicMock(); cursor.fetchone.return_value = None
+                        return cursor
+                return self.conn.execute(sql, *args)
+            proxy.execute.side_effect = execute
+            # Mirror the live transaction state instead of a fixed mock attribute.
+            from unittest.mock import PropertyMock
+            with patch.object(type(proxy), 'in_transaction', new_callable=PropertyMock, create=True) as active:
+                active.side_effect = lambda: self.conn.in_transaction
+                if payload == data:
+                    self.assertEqual(self.apply(payload, proxy), sc.DUPLICATE)
+                else:
+                    with self.assertRaises(sc.MessageConflict):
+                        self.apply(payload, proxy)
+            self.assertEqual(len(reads), 2)
+            self.assertFalse(self.conn.in_transaction)
+            self.assertEqual(self.receipts(), 1)
+            self.assertEqual(self.row()[2], 0)
+
+    def test_automatic_rollback_and_rollback_failure(self):
+        from unittest.mock import patch, MagicMock, PropertyMock
+        self.apply(self.message(changes={'show':True}))
+        self.conn.execute("CREATE TRIGGER refuse_receipt BEFORE INSERT ON sync_message_receipts BEGIN SELECT RAISE(ROLLBACK,'automatic rollback'); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'automatic rollback'):
+            self.apply(self.message())
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(self.row()[2], 1)
+        self.conn.execute('DROP TRIGGER refuse_receipt')
+        proxy = MagicMock(wraps=self.conn)
+        def execute(sql, *args):
+            if sql == 'ROLLBACK':
+                raise sqlite3.OperationalError('simulated rollback failure')
+            return self.conn.execute(sql, *args)
+        proxy.execute.side_effect = execute
+        try:
+            with patch.object(type(proxy), 'in_transaction', new_callable=PropertyMock, create=True) as active, patch.object(sc.sync_ordering, 'apply_fields', side_effect=ValueError('original failure')):
+                active.side_effect = lambda: self.conn.in_transaction
+                with self.assertRaisesRegex(ValueError, 'original failure') as caught:
+                    self.apply(self.message(), proxy)
+                self.assertIn('Consumer rollback failed: simulated rollback failure', caught.exception.__notes__)
+        finally:
+            self.conn.rollback()
+        self.assertEqual(self.receipts(), 1)
+        self.assertEqual(self.row()[2], 1)
+
 
 if __name__ == '__main__': unittest.main()

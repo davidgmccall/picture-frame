@@ -1,5 +1,5 @@
 from pathlib import Path
-import sqlite3,tempfile,unittest
+import os,sqlite3,stat,tempfile,unittest
 from unittest.mock import patch
 from pictureframe import sync_controlled_edit as e, sync_consumer as sc
 
@@ -40,6 +40,17 @@ class ControlledTests(unittest.TestCase):
         with patch.object(e.s.c,'durable_json',side_effect=OSError('full')):
             with self.assertRaises(OSError):self.edit('hide',False)
         self.assertEqual(e.state(self.conn,self.path),self.before);self.assertEqual(e.live.outbox(self.conn,'raspad',self.roster),{})
+    def test_recovery_file_private_with_permissive_umask(self):
+        path=self.root/'private.json'
+        previous=os.umask(0o022)
+        try:
+            e.s.c.durable_json(path, {'test': True})
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o600)
+        self.assertEqual(e.s.a.private_json(path),{'test': True})
+        with self.assertRaises(FileExistsError):e.s.c.durable_json(path, {})
+        self.assertEqual(e.s.a.private_json(path),{'test': True})
     def test_resume_checks_exact_committed_bytes(self):
         hide=self.edit('hide',False);self.assertEqual(e.committed_intent(self.conn,hide,self.path,False),e.state(self.conn,self.path));self.conn.execute('DELETE FROM sync_message_outbox');self.conn.commit()
         with self.assertRaisesRegex(ValueError,'not fully committed'):e.committed_intent(self.conn,hide,self.path,False)
@@ -84,3 +95,148 @@ class ControlledTests(unittest.TestCase):
             with patch.object(e,'wait_delivery',side_effect=deliver):result=e.run(q,folder,{})
             self.assertTrue(result['visibility_restored']);self.assertEqual(result['new_messages'],6)
             self.assertEqual(len(e.live.outbox(self.conn,'raspad',self.roster)),6)
+
+    def test_invalid_photo_state_and_matching(self):
+        self.assertIsNone(e.state(self.conn, 'all/missing.jpg'))
+        self.conn.execute('UPDATE pictures SET show=2')
+        self.assertIsNone(e.state(self.conn,self.path))
+        self.conn.execute('UPDATE pictures SET show=0')
+        self.assertIsNone(e.state(self.conn,self.path))
+        self.conn.execute('DELETE FROM sync_field_versions')
+        self.assertIsNone(e.state(self.conn,self.path))
+        with self.assertRaises(ValueError):
+            e.matching({'raspad': {'all/a': None, 'all/b': {'show': False}}})
+
+    def test_context_lock_retry_and_exhaustion(self):
+        q={'checkout':str(self.root),'source_sha256':{}}
+        catalog=self.root/'raspad'/'frame.db'
+        settings=self.settings['raspad']; identity=(123,'frame')
+        with patch.object(e.s,'check_sources') as sources, patch.object(e.s,'configuration',return_value=(catalog,settings)), patch.object(e.s,'frame_process',return_value=identity) as process, patch.object(e.s,'owns_worker_lock',side_effect=[False,True]+[False]*5) as lock, patch.object(e.time,'sleep') as sleep:
+            self.assertEqual(e.context(q),(self.root,catalog,settings,identity))
+            with self.assertRaisesRegex(ValueError,'lock not owned'):
+                e.context(q)
+            sources.assert_called_with(self.root,{})
+            self.assertEqual(process.call_count,7)
+            lock.assert_called_with(123,catalog)
+            self.assertEqual(sleep.call_count,6)
+
+    def test_execute_candidates_and_photo_filter(self):
+        from unittest.mock import MagicMock
+        catalog=self.root/'raspad'/'frame.db'
+        q={'host':'raspad','excluded':[],'paths':[self.path,'all/missing.jpg']}
+        parser=MagicMock();parser.read.return_value=['picture-frame.ini'];parser.__getitem__.return_value={'LOCAL_DIR':str(self.root)}
+        with patch.object(e,'context',return_value=(self.root,catalog,self.settings['raspad'],(123,))), patch('envconfigparser.EnvConfigParser',return_value=parser), patch.object(e.s.m,'local') as local, patch.object(e.live,'photo_state',return_value='present') as photo:
+            self.assertEqual(e.execute(q,'candidates'),[self.path])
+            self.assertEqual(e.execute(q,'states'),{self.path:self.before})
+            photo.assert_called_once_with(self.root,self.path)
+            photo.return_value='missing'
+            self.assertEqual(e.execute(q,'states'),{})
+            local.assert_any_call(self.root)
+            for request,stage,message in [(dict(q,host='raspad5'),'candidates','Wrong candidate source'),(q,'unknown','Unknown stage'),(dict(q,paths=['x']*501),'states','Too many candidates')]:
+                with self.subTest(stage=stage,message=message), self.assertRaisesRegex(ValueError,message):
+                    e.execute(request,stage)
+            parser.read.return_value=[]
+            with self.assertRaisesRegex(ValueError,'Missing frame INI'):
+                e.execute(q,'states')
+
+    def test_rpc_dispatch_and_checksum(self):
+        from types import SimpleNamespace
+        q={'host':'raspad','checkout':str(self.root),'source_sha256':{}}
+        raw=b'{"all/test.jpg": true}'
+        payload=e.hashlib.sha256(raw).hexdigest().encode()+b'\n'+raw
+        with patch.object(e.socket,'gethostname',return_value='raspad'), patch.object(e,'execute',return_value={'local':True}) as execute, patch.object(e.subprocess,'run') as run:
+            self.assertEqual(e.rpc(q,'states'),{'local':True})
+            execute.assert_called_once_with(q,'states');run.assert_not_called()
+        with patch.object(e.socket,'gethostname',return_value='clevo'), patch.object(e.subprocess,'run',return_value=SimpleNamespace(stdout=payload)) as run:
+            self.assertEqual(e.rpc(q,'states'),{self.path:True})
+            argv=run.call_args.args[0]
+            self.assertIn('dgmpi@raspad',argv)
+            self.assertIn('BatchMode=yes',argv)
+            self.assertTrue(run.call_args.kwargs['check'])
+            self.assertEqual(run.call_args.kwargs['timeout'],180)
+            compile(run.call_args.kwargs['input'],'<remote request>','exec')
+            for invalid in (raw,b'wrong\n'+raw):
+                run.return_value=SimpleNamespace(stdout=invalid)
+                with self.assertRaisesRegex(ValueError,'checksum mismatch'):e.rpc(q,'states')
+            with self.assertRaisesRegex(ValueError,'Wrong host'):e.rpc(dict(q,host='unknown'),'states')
+            self.assertEqual(run.call_count,3)
+
+    def test_read_retry_success_and_exhaustion(self):
+        q={'host':'raspad'}
+        for errors in ([OSError('offline'),sqlite3.OperationalError('busy'),{'ok':True}], [ValueError('bad'),e.subprocess.SubprocessError('failed'),OSError('offline')]):
+            with patch.object(e.live,'rpc',side_effect=errors) as rpc, patch.object(e.time,'sleep') as sleep:
+                if isinstance(errors[-1],Exception):
+                    with self.assertRaisesRegex(OSError,'offline'):e.read_retry(q,'states')
+                else:self.assertEqual(e.read_retry(q,'states'),errors[-1])
+                self.assertEqual(rpc.call_count,3);self.assertEqual(sleep.call_args_list,[unittest.mock.call(2)]*2)
+
+    def test_audit_preserves_baseline_and_rejects_bad_evidence(self):
+        baseline={'old':{'data':'original'}}; extra={'new':{'data':'new'}}
+        report={'evidence':True};requests={'raspad':{}}
+        for entries,intent,states,error in [(baseline,None,{},None),(baseline|extra,{'edit':True},{},None),({},None,{},'Baseline changed'),({'old':{'data':'changed'}},None,{},'Baseline changed'),(baseline|extra,None,{},'Additional edits'),(baseline,None,{'receipt_mismatch':1},'Inconsistent')]:
+            with self.subTest(entries=entries,intent=intent,states=states), patch.object(e.live,'coordinate',return_value={'states':states}) as coordinate, patch.object(e.s.a,'private_json',side_effect=[entries,report]):
+                if error:
+                    with self.assertRaisesRegex(ValueError,error):e.audit(requests,self.root,baseline,intent)
+                else:self.assertEqual(e.audit(requests,self.root,baseline,intent),(entries,report,{'states':states}))
+                self.assertEqual(coordinate.call_args.kwargs,{'baseline':baseline if intent else None,'call':e.read_retry})
+                self.assertEqual(coordinate.call_args.args[1].parent,self.root)
+
+    def test_wait_delivery_pending_success_and_timeout(self):
+        with patch.object(e,'audit',return_value=({'entry':1},{},{})), patch.object(e,'verify_exact',side_effect=[{'passed':False},{'passed':True}]), patch.object(e.time,'monotonic',side_effect=[0,1]), patch.object(e.time,'sleep') as sleep:
+            self.assertEqual(e.wait_delivery({},self.root,{},{}),({'entry':1},{'passed':True}))
+            sleep.assert_called_once_with(15)
+        with patch.object(e,'audit',return_value=({}, {}, {})), patch.object(e,'verify_exact',return_value={'passed':False}), patch.object(e.time,'monotonic',side_effect=[0,360]), patch.object(e.time,'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError,'use --resume'):e.wait_delivery({},self.root,{},{})
+            sleep.assert_not_called()
+
+    def test_wait_delivery_times_out_after_pending_retry(self):
+        with patch.object(e, 'audit', return_value=({}, {}, {})) as audit, \
+             patch.object(e, 'verify_exact', return_value={'passed': False}), \
+             patch.object(e.time, 'monotonic', side_effect=[0, 359, 374]), \
+             patch.object(e.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError, 'use --resume'):
+                e.wait_delivery({}, self.root, {}, {})
+            self.assertEqual(audit.call_count, 2)
+            sleep.assert_called_once_with(15)
+
+    def test_open_source_and_current_states(self):
+        catalog=self.root/'raspad'/'frame.db';settings=self.settings['raspad']
+        with patch.object(e,'context',return_value=(self.root,catalog,settings,(123,))):
+            conn,actual=e.open_source({})
+            try:
+                self.assertIs(actual,settings)
+                self.assertEqual(e.state(conn,self.path),self.before)
+            finally:conn.close()
+        with patch.object(e,'context',return_value=(self.root,self.root/'missing.db',settings,(123,))):
+            with self.assertRaises(sqlite3.OperationalError):e.open_source({})
+            self.assertFalse((self.root/'missing.db').exists())
+        requests={h:{'host':h} for h in e.HOSTS}
+        with patch.object(e,'rpc',side_effect=lambda q,stage: {self.path:q['host']}) as rpc:
+            self.assertEqual(e.current_states(requests,[self.path]),{h:{self.path:h} for h in e.HOSTS})
+            self.assertEqual(rpc.call_count,len(e.HOSTS))
+            rpc.assert_any_call({'host':'raspad','paths':[self.path]},'states')
+
+    def test_reject_wrong_source_registry_and_modified_intent(self):
+        with self.assertRaisesRegex(ValueError,'Wrong edit source'):
+            e.write_event(self.conn,self.settings['clevo'],self.path,self.before,False,self.root/'wrong.json')
+        with patch.object(e.sr,'recipients',return_value={}):
+            with self.assertRaisesRegex(ValueError,'Unexpected registry'):self.edit('wrong',False)
+        self.assertEqual(e.state(self.conn,self.path),self.before)
+        hide=self.edit('hide',False)
+        with self.assertRaisesRegex(ValueError,'Incorrect fan-out'):e.validate_intent({'messages':hide['messages'][:2]},self.path,False)
+        with self.assertRaisesRegex(ValueError,'Incorrect event'):e.validate_intent(hide,self.path,True)
+        entries,report=self.observations();next(iter(entries.values()))['data']='different'
+        with self.assertRaisesRegex(ValueError,'bytes changed'):e.verify_exact(entries,report,hide,{})
+        self.conn.execute('UPDATE pictures SET show=1');self.conn.commit()
+        with self.assertRaisesRegex(ValueError,'Current photo version differs'):e.committed_intent(self.conn,hide,self.path,False)
+
+    def test_read_retry_stops_on_success_or_unexpected_error(self):
+        q={'host':'raspad'}
+        for responses,expected_waits in [([{'ok':True}],0),([OSError('offline'),{'ok':True}],1)]:
+            with patch.object(e.live,'rpc',side_effect=responses) as rpc, patch.object(e.time,'sleep') as sleep:
+                self.assertEqual(e.read_retry(q,'states'),{'ok':True})
+                self.assertEqual(rpc.call_count,len(responses))
+                self.assertEqual(sleep.call_count,expected_waits)
+        with patch.object(e.live,'rpc',side_effect=TypeError('programming error')) as rpc, patch.object(e.time,'sleep') as sleep:
+            with self.assertRaisesRegex(TypeError,'programming error'):e.read_retry(q,'states')
+            rpc.assert_called_once_with(q,'states');sleep.assert_not_called()

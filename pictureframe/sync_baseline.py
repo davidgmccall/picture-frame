@@ -123,7 +123,7 @@ def _apply(conn,host,plan,reports,roster,digest,*,checkpoint=lambda:None,precond
             owners=sorted(h for h in r.HOSTS if 'rotation' in reports[h]['local_rows'].get(path,{}))
             if not owners:
                 raise ValueError("No catalog contains baseline photo; review required")
-            owner=owners[0] if owners else sorted(r.HOSTS)[0]
+            owner=owners[0]
             event=_event(digest,path)
             # Validate protocol values including path and grouped rotation/mirror.
             target=next(h for h in roster if h!=owner)

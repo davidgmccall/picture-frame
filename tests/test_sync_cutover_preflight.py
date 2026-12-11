@@ -90,3 +90,125 @@ class PreflightTests(unittest.TestCase):
         with patch.object(p.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'bad\n'+raw)):
             with self.assertRaisesRegex(ValueError,'checksum'):p.fetch(request)
         with self.assertRaisesRegex(ValueError,'Unexpected host'):p.fetch(dict(request,host='clevo'))
+
+    def test_config_requires_consistent_disabled_settings(self):
+        def write(name, enabled='false', local=None):
+            (self.root/name).write_text(
+                f'[DEFAULT]\nFRAME_DB={self.catalog}\nIMPORT_DIR={self.transfer}\n'
+                f'LOCAL_DIR={local or self.photos}\nSYNC_ENABLED={enabled}\n')
+        with patch.dict(p.os.environ):
+            with self.assertRaisesRegex(ValueError,'Missing configuration'):
+                p.config(self.root,'raspad')
+            write('picture-frame.ini', 'true')
+            with self.assertRaisesRegex(ValueError,'remain disabled'):
+                p.config(self.root,'raspad')
+            write('picture-frame.ini'); write('picturesDB5.ini',local=self.transfer)
+            with self.assertRaisesRegex(ValueError,'disagree'):
+                p.config(self.root,'raspad')
+            write('picturesDB5.ini')
+            self.assertEqual(p.config(self.root,'raspad'),(self.catalog,self.transfer,self.photos))
+
+    def test_wrong_host_and_identity(self):
+        for host in ('unknown','raspad5'):
+            with self.subTest(host=host), self.assertRaisesRegex(ValueError,'Wrong host'):
+                p.validate_host(dict(self.request,host=host))
+        for field,value in (('report',dict(self.old,catalog='wrong.db')),
+                            ('evidence',dict(self.request['evidence'],host='raspad5'))):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError,'identity mismatch'):
+                p.validate_host(dict(self.request,**{field:value}),resolve_config=lambda *_:(self.catalog,self.transfer,self.photos))
+        self.assertFalse(self.output.exists())
+
+    def test_missing_source_stops(self):
+        self.source.unlink()
+        with self.assertRaisesRegex(ValueError,'source mismatch'): self.run_host()
+
+    def test_mount_change_stops(self):
+        self.photo.side_effect=lambda *_: self.change_mount()
+        with self.assertRaisesRegex(ValueError,'Transfer mount changed'): self.run_host()
+
+    def change_mount(self):
+        m.sync_worker.filesystem_type.side_effect=lambda _: 'ext4'
+        return self.image
+
+    def test_import_manifest_changes_stops(self):
+        def change(*_):
+            (self.transfer/'clevo.frame.import.db').write_bytes(self.catalog.read_bytes())
+            return self.image
+        self.photo.side_effect=change
+        with self.assertRaisesRegex(ValueError,'Import manifest changed'): self.run_host()
+
+    def test_import_content_changes_stops(self):
+        imported=self.transfer/'clevo.frame.import.db'
+        imported.write_bytes(self.catalog.read_bytes())
+        def change(*_):
+            imported.write_bytes(b'changed')
+            return self.image
+        self.photo.side_effect=change
+        with self.assertRaisesRegex(ValueError,'Import changed during preflight'): self.run_host()
+
+    def test_stable_import_and_removed_photo(self):
+        imported=self.transfer/'clevo.frame.import.db'
+        imported.write_bytes(self.catalog.read_bytes())
+        self.old['imports'][imported.name]={'sha256':m.sha(imported),'rows':self.old['local_rows']}
+        self.update('DELETE FROM pictures')
+        result=self.run_host()
+        self.assertEqual(result['metadata_delta']['removed'],1)
+        self.assertEqual(result['legacy_import_sha256'],{imported.name:m.sha(imported)})
+
+    def test_local_fetch(self):
+        with patch.object(p,'validate_host',return_value={'ok':True}) as validate:
+            self.assertEqual(p.fetch(self.request),{'ok':True})
+            validate.assert_called_once_with(self.request)
+
+    def test_remote_identity_and_missing_header(self):
+        request=dict(self.request,host='raspad5')
+        result={k:request[k] for k in ('host','plan_sha256','source_sha256')}
+        for field in result:
+            raw=json.dumps(dict(result,**{field:'wrong'})).encode()
+            with self.subTest(field=field), patch.object(p.subprocess,'run',return_value=subprocess.CompletedProcess([],0,hashlib.sha256(raw).hexdigest().encode()+b'\n'+raw)):
+                with self.assertRaisesRegex(ValueError,'identity mismatch'): p.fetch(request)
+        with patch.object(p.subprocess,'run',return_value=subprocess.CompletedProcess([],0,b'no newline')):
+            with self.assertRaisesRegex(ValueError,'checksum mismatch'): p.fetch(request)
+
+    def test_run_summary_and_route_checks(self):
+        from pictureframe import sync_migration_plan as mp
+        reports={host:{} for host in r.HOSTS}
+        evidence={host:{} for host in r.HOSTS}
+        plan={'review_sha256':'review','evidence_sha256':'evidence'}
+        digest='plan'
+        def run(output):
+            return p.run(self.root,'review','audit','plan',output,digest=digest,source_files=['source.py'])
+        with patch.object(p.b,'load',return_value=(plan,reports,None)), patch.object(mp,'load_evidence',return_value=(None,{},evidence,None,None)) as load, patch.object(p,'fetch') as fetch:
+            with self.assertRaisesRegex(ValueError,'Evidence inventory mismatch'): run(self.output)
+            fetch.assert_not_called()
+            load.return_value=(None,reports,evidence,None,None)
+            def result(req):
+                return {'host':req['host'],'plan_sha256':digest,'source_sha256':req['source_sha256'],'preflight_matches':True}
+            fetch.side_effect=result
+            self.assertTrue(run(self.output)['preflight_matches'])
+            self.assertEqual(len(fetch.call_args_list),3)
+            self.assertFalse(json.loads((self.output/'summary.json').read_text())['activation_ready'])
+            def mixed(req):
+                res=result(req)
+                if req['host']=='raspad': res['preflight_matches']=False
+                elif req['host']=='raspad5': res['host']='wrong'
+                else: res['plan_sha256']='wrong'
+                return res
+            fetch.side_effect=mixed
+            summary=run(self.root/'mixed')
+            self.assertFalse(summary['preflight_matches'])
+            self.assertEqual(summary['hosts']['raspad5']['error'],'ValueError')
+            self.assertEqual(summary['hosts']['framepi5']['error'],'ValueError')
+
+
+class ProcessInventoryTests(unittest.TestCase):
+    def test_process_inventory_ignores_unreadable_and_own_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name in ('not-pid','1','2','3','4'):
+                (root/name).mkdir()
+            (root/'1/cmdline').write_bytes(b'python\x00/dir/picture-frame.py\x00picture-frame.py\x00')
+            (root/'2/cmdline').write_bytes(b'/bin/bash\x00sync_framepi5.bash\x00picturesDB5.py\x00')
+            (root/'3/cmdline').write_bytes(b'picturesDB5.py\x00')
+            with patch.object(p,'Path',return_value=root), patch.object(p.os,'getpid',return_value=3):
+                self.assertEqual(p.process_counts(),{'picture-frame.py':1,'picturesDB5.py':1,'sync_framepi5.bash':1})

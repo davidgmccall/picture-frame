@@ -71,3 +71,25 @@ class ReconcileTests(unittest.TestCase):
     def test_private_directory_and_repeat_refusal(self):
         self.run_review(); self.assertEqual((self.root/'review').stat().st_mode & 0o777,0o700)
         with self.assertRaises(FileExistsError):self.run_review()
+
+    def test_reject_invalid_rows_import_descriptions_and_roster(self):
+        for rows, error in (
+            ([], 'Invalid inventory rows'),
+            ({'Camera Uploads/a.jpg': {'keep_text':True}}, 'Invalid inventory path'),
+            ({'a.jpg': []}, 'Invalid inventory path'),
+            ({'a.jpg': {'unexpected':True}}, 'Unexpected inventory fields'),
+            ({'a.jpg': {'keep_text':1}}, 'Invalid keep flag'),
+            ({'a.jpg': {'keep_text':False}}, 'Empty keep-only row'),
+        ):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, error):
+                r.read_rows(rows)
+        report = self.reports['raspad']
+        for name, digest in (('../a.import.db', 'a'*64), ('a.db', 'a'*64), ('a.import.db', 'invalid')):
+            report['imports'] = {name:{'sha256':digest,'rows':{}}}
+            with self.subTest(name=name, digest=digest), self.assertRaisesRegex(ValueError, 'Invalid legacy import description'):
+                r.decode(self.data('raspad'), 'raspad')
+        with patch.object(r, 'fetch') as fetch:
+            with self.assertRaisesRegex(ValueError, 'Exactly three'):
+                r.reconcile(self.root/'review', {'raspad':r.DEFAULTS['raspad']})
+            fetch.assert_not_called()
+        self.assertFalse((self.root/'review').exists())

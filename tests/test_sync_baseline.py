@@ -122,3 +122,74 @@ class BaselineTests(unittest.TestCase):
     def test_corrupt_snapshot_rejected(self):
         db=self.sources['raspad']; db.write_bytes(db.read_bytes()+b'x')
         with self.assertRaisesRegex(ValueError,'snapshot digest'):self.stage('raspad')
+
+    def test_reject_inconsistent_plan_inputs(self):
+        import copy
+        original=copy.deepcopy(self.plan)
+        for key,value,message in (
+            ('executable',True,'non-executable'),
+            ('replacement_hosts',[],'Unexpected roster'),
+            ('catalogs',dict(self.plan['catalogs'],raspad='other.db'),'Inventory route'),
+            ('decisions',[],'Incomplete decisions'),
+            ('decisions',[dict(self.plan['decisions'][0],selected=[180,None])],'Decision mismatch'),
+            ('deferred',{},'Plan delta'),
+        ):
+            with self.subTest(key=key):
+                self.plan=copy.deepcopy(original)
+                self.plan[key]=value
+                if key=='deferred': self.plan[key]={h:{} for h in r.HOSTS}
+                self.save()
+                with self.assertRaisesRegex(ValueError,message): self.load()
+        self.plan=original; self.save()
+
+    def test_invalid_rows_and_field_subsets(self):
+        with closing(sqlite3.connect(':memory:')) as conn:
+            with self.assertRaisesRegex(ValueError,'schema'): b._rows(conn)
+            conn.execute('CREATE TABLE pictures(path,rotation,rotation_mirror,show)')
+            conn.execute('CREATE TABLE text_keeps(path)')
+            for rows in ([('a.jpg',0,None,2)], [('CameraUploads/a.jpg',0,None,1),('Camera Uploads/a.jpg',0,None,1)]):
+                conn.execute('DELETE FROM pictures')
+                conn.executemany('INSERT INTO pictures VALUES(?,?,?,?)',rows)
+                with self.assertRaisesRegex(ValueError,'Ambiguous or invalid'): b._rows(conn)
+        self.assertEqual(b._changes({'keep_text':True}),{'keep_text':True})
+        self.assertEqual(b._changes({'rotation':[90,0]}),{'rotation':90,'rotation_mirror':False})
+
+    def test_transaction_guard_failures(self):
+        p,reps,roster=self.load()
+        db=self.copy()
+        with closing(sqlite3.connect(self.root/'wrong.db')) as conn:
+            with self.assertRaisesRegex(ValueError,'Wrong catalog identity'): b._apply(conn,'raspad',p,reps,roster,self.digest)
+        with closing(sqlite3.connect(db)) as conn:
+            p['baseline']['ghost.jpg']={'show':True}
+            with self.assertRaisesRegex(ValueError,'No catalog contains'): b._apply(conn,'raspad',p,reps,roster,self.digest)
+            self.assertFalse(conn.in_transaction)
+        p,reps,roster=self.load()
+        with closing(sqlite3.connect(db)) as conn:
+            actual=b._rows(conn)
+            with patch.object(b,'_rows',side_effect=[actual,({}, {})]):
+                with self.assertRaisesRegex(ValueError,'Baseline verification'): b._apply(conn,'raspad',p,reps,roster,self.digest)
+            self.assertFalse(conn.in_transaction)
+            conn.execute('PRAGMA journal_mode=WAL')
+            with self.assertRaisesRegex(ValueError,'journal mode'): b._apply(conn,'raspad',p,reps,roster,self.digest)
+
+    def test_integrity_failure_rolls_back(self):
+        p,reps,roster=self.load(); db=self.copy()
+        class BadIntegrity(sqlite3.Connection):
+            def execute(self,sql,*args):
+                if sql=='PRAGMA integrity_check': return super().execute("SELECT 'corrupt'")
+                return super().execute(sql,*args)
+        with closing(sqlite3.connect(db,factory=BadIntegrity)) as conn:
+            with self.assertRaisesRegex(ValueError,'integrity'): b._apply(conn,'raspad',p,reps,roster,self.digest)
+            self.assertFalse(conn.in_transaction)
+            self.assertEqual(b._rows(conn)[0],reps['raspad']['local_rows'])
+
+    def test_rehearsal_backup_and_reserved_names(self):
+        p,reps,roster=self.load(); source=self.sources['raspad']
+        def run(name, routes=roster):
+            return b.rehearse_host(source,self.root/name,host='raspad',plan=p,reports=reps,roster=routes,digest=self.digest)
+        with patch.object(m,'metadata',return_value={}):
+            with self.assertRaisesRegex(ValueError,'Recovery backup verification'): run('bad-backup')
+        for name in ('recovery.db','result.json'):
+            with self.assertRaisesRegex(ValueError,'Reserved rehearsal'): run('reserved-'+name,dict(roster,raspad=name))
+        with patch.object(b,'_apply',return_value={}), patch.object(m,'sha',side_effect=[reps['raspad']['local_sha256']]*2+['changed']):
+            with self.assertRaisesRegex(ValueError,'Preserved backup changed'): run('changed')

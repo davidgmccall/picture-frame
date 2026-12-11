@@ -37,7 +37,7 @@ class RestoreTests(unittest.TestCase):
 
     @contextmanager
     def conn(self,path=None):
-        with closing(sqlite3.connect(path or self.dest, timeout=0)) as c:
+        with closing(sqlite3.connect(path or self.dest, timeout=0, uri=True)) as c:
             yield c
 
     def state(self):
@@ -189,7 +189,7 @@ class RestoreTests(unittest.TestCase):
             c.execute("UPDATE person SET name='restored'");c.commit()
         child = """import os,sqlite3,sys
 from pictureframe import sync_restore as rs
-source,target=map(sqlite3.connect,sys.argv[1:])
+source,target=(sqlite3.connect(path, uri=True) for path in sys.argv[1:])
 rs._reapply_versions=lambda *args: os._exit(29)
 with rs.restore_guard(sys.argv[2]):
     rs.restore_snapshot(source,target,progress=lambda *args:None)
@@ -208,3 +208,115 @@ with rs.restore_guard(sys.argv[2]):
         node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='restore_catalog')
         self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='restore_snapshot' for n in ast.walk(node)))
         self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='restore_guard' for n in ast.walk(node)))
+
+    def test_refuses_memory_and_active_transaction(self):
+        with closing(sqlite3.connect(':memory:')) as conn:
+            with self.assertRaisesRegex(ValueError, 'file-backed'):
+                rs.connection_path(conn)
+        with self.conn(self.src) as source, self.conn() as target:
+            target.execute('BEGIN')
+            with self.assertRaisesRegex(ValueError, 'idle'):
+                rs.restore_snapshot(source, target, progress=Mock())
+            self.assertTrue(target.in_transaction)
+            target.rollback()
+
+    def test_unknown_history_objects(self):
+        for sql in ('CREATE TABLE sync_unknown(id)', 'CREATE VIEW sync_message_receipts AS SELECT 1'):
+            with self.subTest(sql=sql), self.conn(self.src) as c:
+                c.execute(sql); c.commit()
+                before = self.state()
+                with self.assertRaisesRegex(ValueError, 'Unrecognized'):
+                    self.restore()
+                self.assertEqual(before, self.state())
+                name = sql.split()[2].split('(')[0]
+                c.execute(f'DROP {sql.split()[1]} {name}'); c.commit()
+
+    def test_missing_and_invalid_identity(self):
+        self.setup_history()
+        with self.conn() as c, self.conn(self.src) as source:
+            c.backup(source)
+            c.execute('DELETE FROM sync_registry_identity'); c.commit()
+        before = self.state()
+        with self.assertRaisesRegex(ValueError, 'Invalid synchronization identity'):
+            self.restore()
+        self.assertEqual(before, self.state())
+        with self.conn() as c:
+            c.execute('DROP TABLE sync_registry_identity'); c.commit()
+        before = self.state()
+        with self.assertRaisesRegex(ValueError, 'identity differs'):
+            self.restore()
+        self.assertEqual(before, self.state())
+
+    def test_ordinary_schema_safeguards(self):
+        with self.conn() as c:
+            ordinary = rs._ordinary(rs._objects(c, 'main'), set())
+        for name, spec, error in (
+            ('extra', ('table', 'extra', 'CREATE TABLE extra(id)'), 'Incompatible'),
+            ('view', ('view', 'view', 'CREATE VIEW view AS SELECT 1'), 'Unsupported catalog schema'),
+            ('person', ('table', 'person', 'CREATE TABLE person(id INTEGER PRIMARY KEY AUTOINCREMENT)'), 'sequence'),
+        ):
+            with self.subTest(name=name):
+                candidate = dict(ordinary, **{name: spec})
+                with self.assertRaisesRegex(ValueError, error):
+                    rs._schema_compatible(candidate, candidate)
+
+    def test_invalid_versions_and_clock_rollback(self):
+        self.setup_history()
+        mutations = (
+            ('DROP TABLE sync_logical_clock', 'Missing synchronization clock'),
+            ('DELETE FROM sync_logical_clock', 'Invalid synchronization clock'),
+            ('UPDATE sync_logical_clock SET counter=-1', 'Invalid synchronization clock'),
+            ('UPDATE sync_logical_clock SET counter=0', 'Invalid winning field'),
+            ("UPDATE sync_field_versions SET field='unknown'", 'Invalid winning field'),
+            ("UPDATE sync_field_versions SET path='missing.jpg'", 'versioned photo'),
+        )
+        backup = self.root / 'history.db'
+        with self.conn() as c, self.conn(backup) as b:
+            c.backup(b)
+        for sql, error in mutations:
+            with self.subTest(sql=sql):
+                with self.conn() as c, self.conn(backup) as b:
+                    b.backup(c)
+                    if "field='unknown'" in sql or "path='missing.jpg'" in sql:
+                        sql += ' WHERE field=\'rotation\''
+                    c.execute(sql); c.commit()
+                before = self.state()
+                with self.assertRaisesRegex(ValueError, error):
+                    self.restore()
+                self.assertEqual(before, self.state())
+
+    def test_integrity_checks_roll_back(self):
+        self.setup_history()
+        before = self.state()
+        for statement, rows, message in (
+            ('PRAGMA main.foreign_key_check', [(1,)], 'invalid relationships'),
+            ('PRAGMA main.integrity_check', [('bad',)], 'integrity check'),
+        ):
+            with self.subTest(statement=statement), self.conn() as target, self.conn(self.src) as source:
+                # Use a real connection for all SQL except the injected failure.
+                class Connection:
+                    @property
+                    def in_transaction(self):
+                        return target.in_transaction
+                    def execute(self, sql, *args):
+                        if sql == statement:
+                            return Result(rows)
+                        return target.execute(sql, *args)
+                class Result(list):
+                    def fetchone(self):
+                        return self[0] if self else None
+                with self.assertRaisesRegex(ValueError, message):
+                    rs.restore_snapshot(source, Connection(), progress=Mock())
+                self.assertFalse(target.in_transaction)
+                self.assertEqual(before, self.state())
+
+    def test_failure_after_transaction_ends_does_not_rollback_twice(self):
+        self.setup_history()
+        before = self.state()
+        def fail_after_rollback(target, history):
+            target.execute('ROLLBACK')
+            raise ValueError('already rolled back')
+        with patch.object(rs, '_restore_ordinary', side_effect=fail_after_rollback):
+            with self.assertRaisesRegex(ValueError, 'already rolled back'):
+                self.restore()
+        self.assertEqual(before, self.state())

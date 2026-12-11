@@ -103,3 +103,14 @@ class RegistryTests(unittest.TestCase):
         with closing(sqlite3.connect(':memory:')) as memory:
             with self.assertRaises(ValueError):
                 registry.reconcile(memory, self.settings())
+
+    def test_string_disabled_and_nonboolean_rejected(self):
+        settings = self.settings(SYNC_ENABLED='off')
+        self.assertFalse(settings.enabled)
+        with self.assertRaisesRegex(ValueError, 'Invalid SYNC_ENABLED'):
+            self.settings(SYNC_ENABLED=1)
+
+    def test_roster_container_and_entry_validation(self):
+        for roster in ({'raspad': 'frame.db'}, ['raspad'], [('raspad',)]):
+            with self.subTest(roster=roster), self.assertRaisesRegex(ValueError, 'SYNC_HOSTS'):
+                self.settings(SYNC_HOSTS=roster)

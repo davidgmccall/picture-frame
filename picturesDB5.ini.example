@@ -7,6 +7,9 @@ DB_LOAD_OLD_JSON = False
 DEBUG = False
 EXCLUDE_FILE = ${HOME}/.local/share/picture-frame/exclude.txt
 FRAME_DB = ${HOME}/.local/share/picture-frame/frame.db
+; Creation policy only; existing catalogs retain their actual journal mode.
+; Set WAL in the matching host section of both INIs for a new local catalog.
+DATABASE_JOURNAL_MODE = DELETE
 FRAME_FILE = ${HOME}/.local/share/picture-frame/legacy.json
 IMPORT_DIR = None
 ; Dormant immutable synchronization protocol (do not enable until migration).
@@ -29,3 +32,4 @@ PERSON_NAME_RULES = [[r"\s+&\s+", "&", False]]
 
 ; [my-frame]
 ; DEBUG = True
+; DATABASE_JOURNAL_MODE = WAL

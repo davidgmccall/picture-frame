@@ -200,3 +200,60 @@ class CatalogDisplayRecoveryTests(unittest.TestCase):
         d._refreshWeather.assert_called_once()
         d._resumeAfterInactivity.assert_called_once()
         d._setLabelText.assert_not_called()
+
+    def test_collage_busy_and_unrelated_failures(self):
+        m, d = make_display()
+        d.collage = m.NO_COLLAGE.copy()
+        d.allowCollage = False
+        d._forceCollage = False
+        d._reportCatalogLock = Mock()
+        error = busy()
+        d.getNextImage = Mock(side_effect=[error, ValueError('unexpected')])
+        self.assertFalse(d._advanceCollage())
+        self.assertEqual(d.collage, m.NO_COLLAGE)
+        d._reportCatalogLock.assert_called_once_with(error)
+        with self.assertRaisesRegex(ValueError, 'unexpected'):
+            d._advanceCollage()
+        d._reportCatalogLock.assert_called_once_with(error)
+
+    def test_accepted_image_unrelated_count_failure_propagates(self):
+        _, d = make_display()
+        d.openImage = Mock(return_value=True)
+        d.paint = Mock()
+        d.writeToWebServer = Mock()
+        d.isCurrentImageShown = Mock(return_value=True)
+        d.getCurrentImageIndex = Mock(side_effect=ValueError('count failure'))
+        d._reportCatalogLock = Mock()
+        with self.assertRaisesRegex(ValueError, 'count failure'):
+            d.showCurrentImage()
+        d.paint.assert_called_once()
+        d._reportCatalogLock.assert_not_called()
+
+    def test_three_photo_timestamp_failure_preserves_plan(self):
+        for error in (busy(), ValueError('unexpected')):
+            with self.subTest(error=error):
+                _, d = make_display()
+                old, new = {'id': 1}, {'id': 2}
+                d.setCurrentImageData(old, True)
+                d._threePhotoRows = [new]
+                d.update_last_shown_ts = Mock(side_effect=error)
+                d.showCurrentImage = Mock()
+                with self.assertRaises(type(error)) as caught:
+                    d._loadNextThreePhotoSlot(2)
+                self.assertIs(caught.exception, error)
+                locked = isinstance(error, sqlite3.OperationalError)
+                self.assertIs(d.getCurrentImageData(), old if locked else new)
+                self.assertEqual(d.isShowingThisDay(), locked)
+                self.assertEqual(d._threePhotoRows, [new])
+                d.showCurrentImage.assert_not_called()
+
+    def test_unrelated_timestamp_failure_propagates(self):
+        _, d = make_display()
+        d.setCurrentImageData({'id': 1}, True)
+        new = {'id': 2}
+        d.setNextImageData(new, False)
+        d.update_last_shown_ts = Mock(side_effect=ValueError('unexpected'))
+        with self.assertRaisesRegex(ValueError, 'unexpected'):
+            d.copyNextToCurrentData()
+        self.assertIs(d.getCurrentImageData(), new)
+        self.assertFalse(d.isShowingThisDay())

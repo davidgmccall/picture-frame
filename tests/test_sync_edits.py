@@ -168,3 +168,20 @@ class EditTests(unittest.TestCase):
         ns['keepTextPhoto'](obj)
         db.keep_text_photo.assert_called_with(str(self.path),1)
         db.update_import_dbs.assert_not_called()
+
+
+    def test_invalid_edits_leave_catalog_and_outbox_unchanged(self):
+        for operation, values, error in (
+                ('manual_rotation', (45, False), 'Invalid rotation'),
+                ('manual_rotation', (True, False), 'Invalid rotation'),
+                ('keep_text', (True,), 'Unexpected keep'),
+                ('unknown', (), 'Unsupported metadata')):
+            with self.subTest(operation=operation, values=values):
+                with self.assertRaisesRegex(ValueError, error):
+                    self.edit(operation, *values)
+                self.assertFalse(self.conn.in_transaction)
+        disabled = sync_registry.load_settings(dict(self.config, SYNC_ENABLED=False), hostname='a', catalog='frame.db')
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            sync_edits.edit_picture(self.conn, disabled, 1, 'show', False)
+        self.assertEqual(self.conn.execute('SELECT rotation,show FROM pictures WHERE id=1').fetchone()[:], (0, 1))
+        self.assertEqual(self.messages(), [])

@@ -139,4 +139,23 @@ class OrderingTests(unittest.TestCase):
         self.assertEqual(self.a.execute('SELECT counter FROM sync_logical_clock').fetchone(),(50,))
 
 
+    def test_transaction_and_invalid_edit_inputs(self):
+        body = sm.decode_message(self.msg())
+        with self.assertRaisesRegex(ValueError, 'active transaction'):
+            so.apply_fields(self.a, self.path, body)
+        args = dict(sender='a', recipients={'b': self.catalog}, path=self.path, changes={'show': False})
+        with self.assertRaisesRegex(ValueError, 'active transaction'):
+            so.queue_edit_in_transaction(self.a, **args)
+        for overrides, error in (({'sender': 'invalid/name'}, 'Invalid sender'),
+                                 ({'recipients': {}}, 'Configured recipients'),
+                                 ({'recipients': []}, 'Configured recipients'),
+                                 ({'path': 'missing.jpg'}, 'Photo not found')):
+            with self.subTest(overrides=overrides):
+                with self.assertRaisesRegex(ValueError, error):
+                    so.queue_edit(self.a, **(args | overrides))
+                self.assertFalse(self.a.in_transaction)
+                self.assertEqual(self.row(), (0, None, 1))
+        self.assertEqual(sd.status(self.a, sender='a')['pending'], 0)
+
+
 if __name__ == '__main__': unittest.main()

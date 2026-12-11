@@ -122,5 +122,41 @@ for i in range(20):
         self.assertEqual(received, {(host, f'photos/{i}.jpg') for host in ('raspad','raspad5','clevo') for i in range(20)})
         self.assertFalse(list(self.root.glob('*.part')))
 
+    def test_invalid_envelope_fields_and_encoding(self):
+        from uuid import UUID
+        body = sm.decode_message(self.message())
+        for changes, reason in (({'version': 3}, 'Unsupported message version'),
+                                ({'id': 'bad'}, 'Invalid message ID'),
+                                ({'id': UUID(int=0).hex}, 'not UUID4'),
+                                ({'created_ns': 0}, 'Invalid creation timestamp')):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, reason):
+                sm._encode(body | changes)
+        with self.assertRaisesRegex(ValueError, 'exceeds size limit'):
+            self.message(path='a' * sm.MAX_BYTES)
+        envelope = json.loads(self.message())
+        envelope['sha256'] = 'bad'
+        with self.assertRaisesRegex(ValueError, 'Invalid checksum'):
+            sm.decode_message(json.dumps(envelope).encode())
+        with self.assertRaisesRegex(ValueError, 'Invalid message encoding'):
+            sm.decode_message(b'\xff')
+
+    def test_racing_publication_preserves_existing_bytes(self):
+        data = self.message()
+        path = self.root / sm.message_name(data)
+        real_mkstemp = sm.tempfile.mkstemp
+        for contents in (data, b'corrupt'):
+            path.unlink(missing_ok=True)
+            def racing(*args, **kwargs):
+                result = real_mkstemp(*args, **kwargs)
+                path.write_bytes(contents)
+                return result
+            with self.subTest(contents_match=contents == data), patch.object(sm.tempfile, 'mkstemp', side_effect=racing):
+                if contents == data:
+                    self.assertEqual(sm.publish_message(self.root, data), path)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'unexpected content'):
+                        sm.publish_message(self.root, data)
+                self.assertEqual(path.read_bytes(), contents)
+                self.assertFalse(list(self.root.glob('*.part')))
 
 if __name__ == '__main__': unittest.main()

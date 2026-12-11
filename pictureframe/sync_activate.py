@@ -119,7 +119,8 @@ def check_transport(path, token, *, wait=60, all_hosts=True):
                 if name in names: require((path/name).read_bytes()==token+h.encode(),'Host probe differs: '+h)
             return
         except (OSError,ValueError):
-            if time.monotonic()>=deadline: raise
+            if time.monotonic()>=deadline:
+                raise
             time.sleep(1)
 
 

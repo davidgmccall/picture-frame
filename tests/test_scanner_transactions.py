@@ -137,6 +137,41 @@ class ScannerTransactionTests(unittest.TestCase):
         self.assertEqual(self.db.fetchone('SELECT count(*) FROM pictures')[0],0)
         self.ns['log_exception'].assert_called_once()
 
+    def test_scheduled_scanner_recovers_after_old_write_limit(self):
+        self.db.conn.execute('PRAGMA busy_timeout=0')
+        token = self.db.scanner_reads.set(True)
+        self.addCleanup(self.db.scanner_reads.reset, token)
+        with closing(sqlite3.connect(self.path, timeout=0)) as other:
+            other.execute('BEGIN IMMEDIATE')
+            retries = []
+            def release(delay):
+                self.assertFalse(self.db.conn.in_transaction)
+                if delay == 0.05:
+                    retries.append(delay)
+                    if len(retries) == 9:
+                        other.rollback()
+            with patch.object(self.ns['time'], 'sleep', side_effect=release):
+                self.scan(['Alice'])
+        self.assertEqual(len(self.begins()), 10)
+        self.assertEqual(self.tags(), ['Alice'])
+        self.assertEqual(self.db.fetchone('SELECT count(*) FROM pictures')[0], 1)
+        self.assertEqual(self.db.conn.execute('PRAGMA busy_timeout').fetchone()[0], 0)
+
+    def test_scheduled_scanner_write_exhaustion_is_bounded(self):
+        self.db.conn.execute('PRAGMA busy_timeout=0')
+        token = self.db.scanner_reads.set(True)
+        self.addCleanup(self.db.scanner_reads.reset, token)
+        with closing(sqlite3.connect(self.path, timeout=0)) as other:
+            other.execute('BEGIN IMMEDIATE')
+            with patch.object(self.ns['time'], 'sleep') as sleep:
+                with self.assertRaises(sqlite3.OperationalError):
+                    self.scan(['Alice'])
+            self.assertEqual(sleep.call_count, 39)
+        self.assertEqual(len(self.begins()), 40)
+        self.assertFalse(self.db.conn.in_transaction)
+        self.assertEqual(self.db.fetchone('SELECT count(*) FROM pictures')[0], 0)
+        self.ns['log_exception'].assert_called_once()
+
     def test_recheck_after_independent_writer(self):
         self.scan(['Alice'])
         original=self.db.fetchall
@@ -176,6 +211,36 @@ class ScannerTransactionTests(unittest.TestCase):
             self.scan(['Alice'])
         self.assertFalse(self.db.conn.in_transaction)
 
+    def test_ignored_insert_is_not_treated_as_success(self):
+        self.db.execute("CREATE TRIGGER ignore_photo BEFORE INSERT ON pictures BEGIN SELECT RAISE(IGNORE); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'not stored'):
+            self.scan(['Alice'])
+        self.assertEqual(self.db.fetchone('SELECT count(*) FROM pictures')[0], 0)
+        self.assertFalse(self.db.conn.in_transaction)
+
+    def test_failed_transaction_cleanup_never_retries(self):
+        # Model a connection whose transaction context cannot roll back.
+        from unittest.mock import MagicMock
+        real = self.db.conn
+        conn = MagicMock()
+        conn.in_transaction = False
+        conn.total_changes = 0
+        error = sqlite3.OperationalError('database is locked')
+        def begin(*args):
+            conn.in_transaction = True
+            raise error
+        conn.execute.side_effect = begin
+        self.db.conn = conn
+        try:
+            with patch.object(self.db, 'fetchall', return_value=[]), \
+                    patch.object(self.ns['time'], 'sleep') as sleep:
+                with self.assertRaises(sqlite3.OperationalError) as caught:
+                    self.scan(['Alice'])
+                self.assertIs(caught.exception, error)
+                sleep.assert_not_called()
+                conn.execute.assert_called_once_with('BEGIN IMMEDIATE')
+        finally:
+            self.db.conn = real
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

@@ -162,12 +162,13 @@ def photo_date_text(row, anniversary, today):
 
 def remove_photo_date_badge(canvas, info):
     info.pop("dateBadgeWrapped", None)
+    info.pop("dateColors", None)
     items = info.pop("dateBadge", None)
     if items is not None:
         canvas.delete(*items)
 
 
-def _date_badge_colors(image, image_bounds, text_bounds):
+def _date_badge_colors(image, image_bounds, text_bounds, *, brightness=1.0):
     """Sample the pixels under the label, accounting for the centered crop."""
     left, top, right, bottom = image_bounds
     x1, y1, x2, y2 = text_bounds
@@ -175,8 +176,14 @@ def _date_badge_colors(image, image_bounds, text_bounds):
     crop_y = image.height // 2 - (bottom - top) // 2 - top
     with image.crop((x1 + crop_x, y1 + crop_y, x2 + crop_x, y2 + crop_y)) as patch:
         with patch.convert("L") as luminance:
-            bright = ImageStat.Stat(luminance).median[0] >= 145
+            bright = ImageStat.Stat(luminance).median[0] >= 145 * brightness
     return ("#161616", "#fafafa") if bright else ("#fafafa", "#161616")
+
+
+def _dim_date_color(color, factor):
+    """Scale the badge RGB channels like the photo, without brightening them."""
+    return "#" + "".join(f"{int(int(color[i:i+2], 16) * factor):02x}"
+                         for i in (1, 3, 5))
 
 
 def place_photo_date_badge(canvas, info, text):
@@ -219,7 +226,12 @@ def place_photo_date_badge(canvas, info, text):
         canvas.itemconfigure(shadow, state="hidden")
         return
     if "dateColors" not in info:
-        foreground, shade = _date_badge_colors(info["resized"], image_bounds, (x1, y1, x2, y2))
+        brightness = info.get("displayBrightness")
+        factor = 1.0 if brightness is None else max(0.0, min(1.0, brightness))
+        foreground, shade = _date_badge_colors(
+            info["resized"], image_bounds, (x1, y1, x2, y2), brightness=factor)
+        foreground = _dim_date_color(foreground, factor)
+        shade = _dim_date_color(shade, factor)
         canvas.itemconfigure(label, fill=foreground)
         canvas.itemconfigure(shadow, fill=shade)
         info["dateColors"] = foreground, shade

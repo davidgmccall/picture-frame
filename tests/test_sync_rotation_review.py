@@ -82,3 +82,52 @@ class RotationReviewTests(unittest.TestCase):
     def test_summary_tamper_rejected(self):
         root=self.fixture(); f=root/'review'/'summary.json'; d=json.loads(f.read_text()); d['conflicts']=0; f.write_text(json.dumps(d))
         with self.assertRaisesRegex(ValueError,'summary'):a.analyze(root/'review',root/'analysis')
+
+    def test_nonvoting_source_does_not_influence_majority(self):
+        c = conflict(([90,0], ['host:raspad','host:raspad5','unknown:source']),
+                     ([0,0], ['host:framepi5']))
+        result = a.classify(c)
+        self.assertEqual(result['category'], 'three_host_majority')
+        self.assertEqual(result['proposed'], [90,0])
+        self.assertEqual(result['host_votes'], 3)
+        self.assertIsNone(result['selected'])
+
+    def test_incomplete_preliminary_review_rejected(self):
+        source = self.fixture() / 'review'
+        summary = source / 'summary.json'
+        original = json.loads(summary.read_text())
+        for changes in ({'format': 2}, {'preliminary': False}, {'production_modified': True}):
+            with self.subTest(changes=changes):
+                summary.write_text(json.dumps(dict(original, **changes)))
+                with self.assertRaisesRegex(ValueError, 'completed preliminary review'):
+                    a.load_review(source)
+
+    def test_import_disagreement_with_matching_inventory_checksum_rejected(self):
+        source = self.fixture() / 'review'
+        inventory = source / 'raspad5.json'
+        report = json.loads(inventory.read_text())
+        report['imports']['example.import.db'] = {
+            'sha256': 'b' * 64, 'rows': report['local_rows']}
+        data = json.dumps(report).encode()
+        inventory.write_bytes(data)
+        summary = source / 'summary.json'
+        info = json.loads(summary.read_text())
+        info['inventory_sha256']['raspad5'] = r.digest(data)
+        summary.write_text(json.dumps(info))
+        output = source.parent / 'analysis'
+        with self.assertRaisesRegex(ValueError, 'Legacy import evidence mismatch'):
+            a.analyze(source, output)
+        self.assertFalse(output.exists())
+
+    def test_missing_paths_counted_by_host_without_approval(self):
+        root = self.fixture()
+        reports = {h: json.loads((root/'review'/(h+'.json')).read_text()) for h in r.HOSTS}
+        reports['raspad']['local_rows'].clear()
+        reports['framepi5']['local_rows'].clear()
+        with patch.object(r, 'fetch', side_effect=lambda h,p: json.dumps(reports[h]).encode()):
+            r.reconcile(root/'missing-review', r.DEFAULTS)
+        result = a.analyze(root/'missing-review', root/'analysis')
+        self.assertEqual(result['missing_paths'], 1)
+        self.assertEqual(result['missing_by_host'], {'raspad': 1, 'framepi5': 1})
+        self.assertEqual(result['approved'], 0)
+        self.assertFalse(result['production_modified'])

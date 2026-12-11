@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -87,7 +88,7 @@ class PlanTests(unittest.TestCase):
 
     def catalog(self):
         db=self.root/'.frame.dropbox.db'
-        with sqlite3.connect(db) as c:
+        with closing(sqlite3.connect(db)) as c, c:
             c.execute('CREATE TABLE pictures(path TEXT PRIMARY KEY,rotation INTEGER,rotation_mirror INTEGER,show INTEGER,lastShownTS INTEGER)')
             c.execute('INSERT INTO pictures VALUES(?, -90,NULL,1,0)',(self.path,))
         inv=self.review/'raspad.json'
@@ -95,12 +96,48 @@ class PlanTests(unittest.TestCase):
 
     def test_stale_guard_ignores_slideshow_timestamp(self):
         db,inv,kw=self.catalog(); before=m.sha(db); self.assertEqual(p.check_catalog(db,inv,**kw),1); self.assertEqual(m.sha(db),before)
-        with sqlite3.connect(db) as c:c.execute('UPDATE pictures SET lastShownTS=99')
+        with closing(sqlite3.connect(db)) as c, c:c.execute('UPDATE pictures SET lastShownTS=99')
         self.assertEqual(p.check_catalog(db,inv,**kw),1)
 
     def test_stale_guard_rejects_metadata_and_history(self):
         db,inv,kw=self.catalog()
-        with sqlite3.connect(db) as c:c.execute('UPDATE pictures SET rotation=90')
+        with closing(sqlite3.connect(db)) as c, c:c.execute('UPDATE pictures SET rotation=90')
         with self.assertRaisesRegex(ValueError,'metadata changed'):p.check_catalog(db,inv,**kw)
-        with sqlite3.connect(db) as c:c.execute('CREATE TABLE sync_fake(x)')
+        with closing(sqlite3.connect(db)) as c, c:c.execute('CREATE TABLE sync_fake(x)')
         with self.assertRaisesRegex(ValueError,'history'):p.check_catalog(db,inv,**kw)
+
+
+    def test_hash_approved_but_inconsistent_evidence_rejected(self):
+        file = self.audit/'raspad-evidence.json'
+        original = json.loads(file.read_bytes())
+        for key, value in (('host', 'other'), ('inventory_sha256', '0'*64),
+                           ('snapshot_sha256', '0'*64), ('photos', {})):
+            with self.subTest(key=key):
+                data = dict(original, **{key: value})
+                file.write_text(json.dumps(data))
+                self.kw['expected_evidence']['raspad'] = m.sha(file)
+                with self.assertRaisesRegex(ValueError, 'Evidence does not match'):
+                    self.build()
+                self.assertFalse(self.output.exists())
+
+    def test_hash_approved_invalid_image_evidence_rejected(self):
+        file = self.audit/'raspad-evidence.json'
+        original = file.read_bytes()
+        for changes in ({'sha256': 'bad'}, {'tag_state': 'unknown'}, {'exif': True}, {'exif': 99}):
+            with self.subTest(changes=changes):
+                data = json.loads(original)
+                data['photos'][self.path].update(changes)
+                file.write_text(json.dumps(data))
+                self.kw['expected_evidence']['raspad'] = m.sha(file)
+                with self.assertRaisesRegex(ValueError, 'Invalid image evidence'):
+                    self.build()
+                self.assertFalse(self.output.exists())
+
+    def test_catalog_guard_rejects_digest_and_identity(self):
+        db, inv, kw = self.catalog()
+        with self.assertRaisesRegex(ValueError, 'Inventory digest differs'):
+            p.check_catalog(db, inv, **(kw | {'expected_inventory': '0'*64}))
+        other = db.with_name('other.db')
+        db.rename(other)
+        with self.assertRaisesRegex(ValueError, 'Catalog identity differs'):
+            p.check_catalog(other, inv, **kw)

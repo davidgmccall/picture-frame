@@ -95,7 +95,8 @@ def catalog_status(catalog,settings,expected):
     """Read one consistent snapshot. Do not hash a running mutable database."""
     with closing(m.open_read(catalog)) as conn:
         conn.execute('PRAGMA query_only=ON'); conn.execute('BEGIN')
-        require(conn.execute('PRAGMA journal_mode').fetchone()[0]=='delete','Catalog not DELETE mode')
+        mode=conn.execute('PRAGMA journal_mode').fetchone()[0]
+        require(mode in ('delete','wal'),'Unsupported active catalog journal mode: '+mode)
         require(conn.execute('PRAGMA quick_check').fetchall()==[('ok',)],'Catalog quick_check failed')
         require(conn.execute('PRAGMA foreign_key_check').fetchone() is None,'Foreign key violation')
         require(sync_registry.recipients(conn,settings)=={h:n for h,n in settings.hosts if h!=settings.hostname},'Registry changed')
@@ -111,7 +112,7 @@ def catalog_status(catalog,settings,expected):
             route=routes.setdefault(dest,dict(total=0,pending=0,acknowledged=0,attempts=0))
             route['total']+=1; route['pending']+=1-ack; route['acknowledged']+=ack; route['attempts']+=attempts
         require(sum(v['total'] for v in routes.values())>=expected['outbox_messages'],'Original outbox messages missing')
-        return dict(logical_clock=clock,field_versions=count,receipts=receipts,routes=routes,quick_check='ok',journal_mode='delete')
+        return dict(logical_clock=clock,field_versions=count,receipts=receipts,routes=routes,quick_check='ok',journal_mode=mode)
 
 
 def log_path(root,host):
@@ -177,7 +178,8 @@ def execute(q,stage):
             require(frame_process(root)==identity and owns_worker_lock(identity[0],catalog),'Frame or worker changed during observation')
             c.fence_required(); break
         except (OSError,ValueError,sqlite3.OperationalError) as exc:
-            if time.monotonic()>=deadline: raise RuntimeError('Startup health verification failed: '+str(exc)) from None
+            if time.monotonic()>=deadline:
+                raise RuntimeError('Startup health verification failed: '+str(exc)) from None
             time.sleep(2)
     return dict(host=host,stage=stage,pid=identity[0],worker_lock_owned=True,legacy_fence_active=True,catalog=result,log=log_delta(before['log']))
 

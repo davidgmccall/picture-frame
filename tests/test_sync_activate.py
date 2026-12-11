@@ -72,3 +72,33 @@ class ActivationTests(unittest.TestCase):
             x.check_transport(transport,token,wait=0)
             (transport/'activation-probe-raspad.json').write_bytes(b'wrong')
             with self.assertRaises(ValueError):x.check_transport(transport,token,wait=0)
+
+    def test_transport_wait_retries_until_probe_arrives(self):
+        transport = self.root / 'transport'
+        transport.mkdir()
+        def publish_probe(delay):
+            self.assertEqual(delay, 1)
+            (transport / 'activation-probe.json').write_bytes(b'token')
+        with patch.object(x.m.sync_worker, 'filesystem_type', return_value='fuse.rclone'), patch.object(x.time, 'sleep', side_effect=publish_probe) as sleep:
+            x.check_transport(transport, b'token', all_hosts=False)
+        sleep.assert_called_once_with(1)
+
+    def test_rpc_local_and_remote_response_integrity(self):
+        import hashlib
+        import subprocess
+        from types import SimpleNamespace
+        with patch.object(x, 'execute', return_value={'local': True}) as execute:
+            self.assertEqual(x.rpc({'host': 'raspad'}, 'prepare'), {'local': True})
+            execute.assert_called_once_with({'host': 'raspad'}, 'prepare')
+        q = {'host': 'raspad5', 'checkout': str(self.root), 'source_sha256': {}}
+        raw = b'{"host":"raspad5"}'
+        good = hashlib.sha256(raw).hexdigest().encode() + b'\n' + raw
+        with patch.object(x.subprocess, 'run', return_value=SimpleNamespace(stdout=good)) as run:
+            self.assertEqual(x.rpc(q, 'prepare'), {'host': 'raspad5'})
+            self.assertEqual(run.call_args.args[0][-2:], ['dgmpi@raspad5', 'python3 -B -'])
+            self.assertEqual(run.call_args.kwargs['timeout'], 600)
+        for bad in (b'no separator', b'bad\n' + raw):
+            with patch.object(x.subprocess, 'run', return_value=SimpleNamespace(stdout=bad)), self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                x.rpc(q, 'prepare')
+        with patch.object(x.subprocess, 'run', side_effect=subprocess.TimeoutExpired('ssh', 600)), self.assertRaises(subprocess.TimeoutExpired):
+            x.rpc(q, 'prepare')

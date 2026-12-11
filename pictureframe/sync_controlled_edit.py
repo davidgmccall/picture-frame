@@ -102,11 +102,11 @@ def verify_exact(entries,report,intent,baseline):
 
 
 def read_retry(q,stage):
-    for i in range(3):
+    for _ in range(2):
         try:return live.rpc(q,stage)
         except (OSError,ValueError,sqlite3.OperationalError,subprocess.SubprocessError):
-            if i==2:raise
             print('Read-only observation retry:',q['host'],stage,flush=True);time.sleep(2)
+    return live.rpc(q,stage)
 
 
 def audit(requests,folder,baseline,intent=None):
@@ -127,7 +127,8 @@ def wait_delivery(requests,folder,baseline,intent):
         result=verify_exact(entries,report,intent,baseline)
         print(json.dumps(result,sort_keys=True),flush=True)
         if result['passed']:return entries,result
-        if time.monotonic()>=deadline:raise RuntimeError('Delivery still pending; use --resume, not --run')
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Delivery still pending; use --resume, not --run')
         time.sleep(15)
 
 

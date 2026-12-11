@@ -189,7 +189,8 @@ class FaceZoomTests(TestCase):
                 original.save(path)
             sig = module.image_processing.FailedImages().signature(path)
             key = json.dumps([":".join(map(str, sig[:3])), 0, None, "model"])
-            row = dict(rotation=0, rotation_mirror=None, face_scan_key=key, face_bounds="[0.1,0.2,0.3,0.4]")
+            row = dict(rotation=0, rotation_mirror=None, face_scan_key=key,
+                       face_bounds=json.dumps([0.1, 0.2, 0.3, 0.4], separators=(",", ":")))
             display.getBrightness = Mock(return_value=1)
             display._acceptPreparedPicture = lambda image: setattr(display, "currentImages", [{"original": image}])
             module.START_WEBSERVER = False

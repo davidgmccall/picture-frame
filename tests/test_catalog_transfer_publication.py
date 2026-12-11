@@ -161,3 +161,27 @@ class CatalogTransferPublicationTests(unittest.TestCase):
         finally:
             proc.kill(); proc.communicate(timeout=5)
         with self.db._import_publication_lock(self.inbox): pass
+
+    def test_changed_transfer_rejected_before_sqlite_open(self):
+        self.update()
+        real_copy = self.db.shutil.copyfile
+        def changing(source, destination):
+            real_copy(source, destination)
+            with Path(source).open('ab') as stream:
+                stream.write(b'changed')
+        with patch.object(self.db, '_is_rclone_transfer', return_value=True), \
+                patch.object(self.db.shutil, 'copyfile', side_effect=changing), \
+                patch.object(self.db.sqlite3, 'connect') as connect:
+            with self.assertRaisesRegex(OSError, 'changed during download'):
+                with self.db._local_snapshot_source(self.inbox):
+                    self.fail('changed transfer accepted')
+            connect.assert_not_called()
+
+    def test_restore_refuses_mounted_destination(self):
+        self.update()
+        before = self.inbox.read_bytes()
+        with patch.object(self.db, '_is_rclone_transfer', side_effect=self.is_remote):
+            with self.assertRaisesRegex(ValueError, 'requires a local catalog'):
+                self.db.restore_catalog(self.catalog, self.inbox)
+        self.assertEqual(self.inbox.read_bytes(), before)
+        self.assertFalse(self.db.display_handles_catalog_locks.get())

@@ -261,3 +261,67 @@ class DatabaseRemainingTests(unittest.TestCase):
         with patch.object(self.db,'load_config',side_effect=self.db.ConfigurationError('invalid config')):
             with self.assertRaisesRegex(SystemExit,'invalid config'):
                 self.db.main()
+
+    def test_metadata_settings_route(self):
+        from pictureframe import sync_edits
+        path = str(self.root / 'catalog.db')
+        section = {'SYNC_ENABLED': False}
+        self.assertIsNone(self.db.metadata_sync_settings(section, 'test', path))
+        with patch.object(sync_edits, 'application_settings', return_value='route') as settings:
+            self.assertEqual(self.db.metadata_sync_settings(section, 'test', path), 'route')
+            settings.assert_called_once_with(section, 'test', path)
+
+    def test_remove_requires_path(self):
+        with self.db.Connection(str(self.root / 'catalog.db'), copy=False, import_db=False) as conn:
+            with self.assertRaisesRegex(ValueError, 'photograph path'):
+                conn.remove_picture_rows(None)
+
+    def test_availability_rejects_remote_and_active_transaction(self):
+        from contextlib import nullcontext
+        from pictureframe import local_availability
+        path = str(self.root / 'catalog.db')
+        with self.db.Connection(path, copy=False, import_db=False) as conn:
+            conn.execute('CREATE TABLE sync_test(value INTEGER)')
+            with patch.object(local_availability, 'collect') as collect:
+                with patch.object(self.db, '_is_rclone_transfer', return_value=True):
+                    with self.assertRaisesRegex(ValueError, 'local catalog'):
+                        self.db._publish_scan_availability(self.root, lambda: nullcontext(conn))
+                conn.conn.execute('BEGIN')
+                try:
+                    with patch.object(self.db, '_is_rclone_transfer', return_value=False):
+                        with self.assertRaisesRegex(RuntimeError, 'idle catalog'):
+                            self.db._publish_scan_availability(self.root, lambda: nullcontext(conn))
+                    self.assertTrue(conn.conn.in_transaction)
+                finally:
+                    conn.conn.rollback()
+                collect.assert_not_called()
+
+    def test_availability_publication_releases_connection_before_observation(self):
+        from contextlib import contextmanager
+        from pictureframe import local_availability
+        path = str(self.root / 'catalog.db')
+        with self.db.Connection(path, copy=False, import_db=False) as conn:
+            conn.execute('CREATE TABLE sync_test(value INTEGER)')
+        active = []
+        @contextmanager
+        def connection():
+            with self.db.Connection(path, copy=False, import_db=False) as conn:
+                active.append(True)
+                try:
+                    yield conn
+                finally:
+                    active.pop()
+        snapshot = {'unavailable': {}}
+        def collect(*args):
+            self.assertEqual(active, [])
+            self.assertEqual(Path(args[0]), Path(path))
+            self.assertEqual(args[1], self.root)
+            self.assertEqual(args[2], [])
+            return snapshot
+        with patch.object(self.db, '_is_rclone_transfer', return_value=False), \
+                patch.object(local_availability, 'collect', side_effect=collect) as observe, \
+                patch.object(local_availability, 'publish') as publish, patch.object(self.db, 'logger', Mock()):
+            self.db._publish_scan_availability(self.root, connection)
+            observe.assert_called_once()
+            self.assertEqual(Path(publish.call_args.args[0]), Path(path))
+            self.assertIs(publish.call_args.args[1], snapshot)

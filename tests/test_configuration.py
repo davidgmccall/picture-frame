@@ -153,3 +153,20 @@ class ConfigTests(unittest.TestCase):
             second['VIEW_DURATION'] = '9'
             self.assertEqual(first['VIEW_DURATION'], 7)
             self.assertEqual(second['VIEW_DURATION'], 9)
+
+    def test_disappearing_required_option_is_reported_missing(self):
+        from pictureframe.configuration import _required_option_problems
+        class Disappearing(dict):
+            def __getitem__(self, key):
+                raise KeyError(key)
+        self.assertEqual(_required_option_problems(Disappearing(WAIT_SECS=1), ('WAIT_SECS',)),
+                         ['missing options: WAIT_SECS'])
+
+    def test_missing_startup_paths_fall_back(self):
+        from pictureframe.configuration import resolve_frame_paths, log_paths
+        from unittest.mock import patch
+        with patch.object(log_paths, 'fallback_log_path', return_value='fallback.log') as fallback:
+            self.assertEqual(resolve_frame_paths('/nonexistent-directory/frame.log',
+                                                 '/nonexistent-directory/temperature'),
+                             ('fallback.log', None))
+        fallback.assert_called_once_with('picture-frame.log')
