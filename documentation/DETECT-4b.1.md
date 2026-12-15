@@ -1,0 +1,7 @@
+# DETECT-4b.1 — linked photo directories
+
+Clevo's configured photo root contains local top-level directory symlinks. The prior detection resolver rejected all photos outside the canonical root, although the regular scanner and display can use these paths. This increment treats a locally configured top-level directory link as the storage boundary for its descendants. Ordinary paths remain bounded by the configured root. Absolute paths, traversal, standalone external file links and nested escapes from the applicable directory remain rejected. This assumes trusted local control of the photo directory and symlinks, not an adversarial local filesystem. No host names or private paths are embedded. Existing fingerprints, checkpoint records, detector recipes, manual metadata and journal modes are unchanged. No automatic synchronization or alias matching is activated.
+
+The production pilot uses the existing checkpoint. Previously deferred entries will be retried after unattempted entries by the existing fair scheduling policy. A successful batch establishes live detection, not inventory completeness. Refresh and compare the normal scanner catalog before full backfill.
+
+Tests cover external directory roots on source and receiver, different local stamps, alias spellings at path resolution, nested escapes, standalone external file links, invalid paths, missing files, and complete bulk analysis/application through a symlink using simulated detector results. Full suite verification remains on clevo.

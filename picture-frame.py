@@ -52,7 +52,7 @@ from pytz import timezone
 from pictureframe import web_server
 from PIL import Image, ImageTk, ImageEnhance
 from pictureframe import photo_selection, photo_queries
-from pictureframe import face_zoom, image_processing
+from pictureframe import debug_overlay, face_zoom, image_processing
 from pictureframe import image_transitions
 from pictureframe import display_presentation
 from pictureframe import gui_menus
@@ -192,6 +192,30 @@ def remainingSecs(start,now):
 
 
 class Display():
+    showZoomPoint = False
+    showFaceBox = False
+    _debugOverlayVisible = False
+
+    def _clearDebugOverlay(self):
+        if self._debugOverlayVisible:
+            self.canvas.delete(debug_overlay.TAG)
+            self._debugOverlayVisible = False
+
+    def _refreshDebugOverlay(self):
+        self._clearDebugOverlay()
+        if (self.showZoomPoint or self.showFaceBox) and (
+                self.transitionId == 0 and self.haveCurrentImage()):
+            images = self.currentImages if self.collage["count"] >= 0 else self.currentImages[-1:]
+            for info in images:
+                if debug_overlay.draw(self.canvas, info,
+                                      zoom=self.showZoomPoint, faces=self.showFaceBox):
+                    self._debugOverlayVisible = True
+
+    def setDebugOverlay(self, zoom, faces):
+        self.showZoomPoint = zoom
+        self.showFaceBox = faces
+        self._refreshDebugOverlay()
+
     def writeToWebServer(self, msg=None):
         try:
             return web_server.write_message(getattr(self.webServerProcess, 'stdin', None), msg)
@@ -559,6 +583,7 @@ class Display():
         logger.info("Collage requested manually")
 
     def cancelCollage(self):
+        self._clearDebugOverlay()
         image_transitions.clear_prepared(self)
         with self.varLock:
             self._forceCollage = False
@@ -591,6 +616,7 @@ class Display():
                 x, y, w, h, collage=self.collage, images=self.currentImages,
                 resize=self.setImage, publish=self._updateCanvasImage,
                 report_exception=logException, log_error=logger.error)
+            self._refreshDebugOverlay()
         except Exception as e:
             logException(e)
 
@@ -619,6 +645,7 @@ class Display():
         except Exception:
             self.currentImages = previous
             raise
+        self._clearDebugOverlay()
         if self.animate and self.collage['count'] < 0 and image_transitions.retain_outgoing(self, previous):
             for info in previous:
                 display_presentation.remove_photo_date_badge(self.canvas, info)
@@ -628,10 +655,13 @@ class Display():
             self.showingThisDay = False
 
     def replaceCurrentImage(self,image):
+        self._clearDebugOverlay()
         image_transitions.clear_prepared(self)
         if self.haveCurrentImage():
             info = self.currentImages[-1]
             info.pop("canvasSource", None)
+            info.pop("debugFaceBounds", None)
+            info.pop("faceBounds", None)
             info["original"] = image
             info["resized"] = image
             self.setImage(self.canvas.winfo_width(),self.canvas.winfo_height())
@@ -1203,6 +1233,7 @@ class Display():
 
     @startEnd
     def transition(self):
+        self._clearDebugOverlay()
         image_transitions.transition(self, steps=NEW_IMAGE_STEPS,
                                    view_duration=VIEW_DURATION,
                                    log_exception=logException)
@@ -1604,13 +1635,9 @@ class Display():
         except FileNotFoundError:
             self._rememberUnavailable(filename, path, None, "missing")
             logger.warning("Image unavailable: %s", filename)
-            # Require the containing directory to be accessible before
-            # deleting metadata (a disconnected photo tree is not deletion).
-            if os.path.isdir(os.path.dirname(filename)):
-                if picturesDB5.remove_missing_picture(FRAME_DB, path):
-                    logger.info("Removed missing image from database: %s", filename)
-                else:
-                    logger.info("Retained missing image metadata: %s", filename)
+            # Local absence is not deletion evidence. Persist availability
+            # above and leave catalog metadata for reviewed cleanup.
+            logger.info("Retained missing image metadata: %s", filename)
             return None
         except OSError as exc:
             self._rememberUnavailable(filename, path, None, "unreadable")
@@ -1689,8 +1716,10 @@ class Display():
                 self.currentImages[-1]["displayBrightness"] = display_brightness
                 self.currentImages[-1]["exifOrientation"] = exif_orientation
                 self.currentImages[-1]["manualMirror"] = bool(manual_mirror)
+                bounds = face_zoom.cached_face_bounds(imageData, signature)
+                self.currentImages[-1]["debugFaceBounds"] = bounds
                 if FACE_ZOOM and self.collage["count"] < 0:
-                    self.currentImages[-1]["faceBounds"] = face_zoom.cached_face_bounds(imageData, signature)
+                    self.currentImages[-1]["faceBounds"] = bounds
 
 
                 webImage = None
@@ -2114,7 +2143,13 @@ class Display():
     def saveCanvasAsImage(self):
         fileName=MMS_DIR+"cur.jpg"
         if self.collage['count']  >= 0:
-            self.canvas.postscript(file = MMS_DIR+"cur.eps")
+            if self._debugOverlayVisible:
+                self.canvas.itemconfigure(debug_overlay.TAG, state="hidden")
+            try:
+                self.canvas.postscript(file = MMS_DIR+"cur.eps")
+            finally:
+                if self._debugOverlayVisible:
+                    self.canvas.itemconfigure(debug_overlay.TAG, state="normal")
             with Image.open(MMS_DIR+"cur.eps") as jpg:
                 jpg.thumbnail((500,500))
                 jpg.save(fileName)

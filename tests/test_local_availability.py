@@ -150,11 +150,11 @@ class ScannerAvailabilityTests(unittest.TestCase):
         self.state=self.root/'state'/'snapshot.json'
         p=patch.object(av,'state_path',return_value=self.state);p.start();self.addCleanup(p.stop)
 
-    def test_scanner_publishes_only_sync_catalog(self):
+    def test_scanner_publishes_legacy_and_sync_catalog(self):
         self.add_photo()
         publish=self.ns['_publish_scan_availability']
         publish(str(self.photo_root),lambda:nullcontext(self.db))
-        self.assertFalse(self.state.exists())
+        self.assertEqual(av.read(self.path),(False,('photo.jpg',)))
         self.versions()
         before=self.snapshot()
         publish(str(self.photo_root),lambda:nullcontext(self.db))

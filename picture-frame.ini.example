@@ -1,6 +1,8 @@
 ; Copy to picture-frame.ini. Keep the real configuration private.
 ; DEFAULT applies to all hosts; add a [hostname] section for overrides.
 [DEFAULT]
+; Optional detection defaults; see documentation/DETECTION-OPERATIONS.md.
+SKIP_TEXT_ONLY = False
 ALLOW_COLLAGE = TRUE
 ALSO_STDOUT = False
 ANIMATION_DURATION = 100

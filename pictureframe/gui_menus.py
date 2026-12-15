@@ -257,6 +257,17 @@ def populate_and_bind(root, rootMenu, prog, resetRestartTS, printEvent, version)
 
     rootMenu.add_cascade(label="Send Text", menu=prog.getTextMenu(rootMenu))
 
+    debugmenu=Menu(rootMenu,font=HELP_MENU_FONT,postcommand=resetRestartTS)
+    rootMenu.add_cascade(label="Debug", menu=debugmenu)
+    zoom = BooleanVar(master=root, value=False)
+    faces = BooleanVar(master=root, value=False)
+
+    def update_debug():
+        prog.setDebugOverlay(zoom.get(), faces.get())
+
+    debugmenu.add_checkbutton(label="Show Zoom Point", variable=zoom, command=update_debug)
+    debugmenu.add_checkbutton(label="Show Face Box", variable=faces, command=update_debug)
+
     helpmenu=Menu(rootMenu,font=HELP_MENU_FONT,postcommand=resetRestartTS)
     rootMenu.add_cascade(label="Help",menu=helpmenu)
     helpmenu.add_command(label="Press and hold", accelerator="Toggle menus and slideshow")

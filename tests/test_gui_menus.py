@@ -4,7 +4,8 @@ from pictureframe import gui_menus
 
 class MenuTests(unittest.TestCase):
     @patch('pictureframe.gui_menus.Menu')
-    def test_bindings(self, menu):
+    @patch("pictureframe.gui_menus.BooleanVar")
+    def test_bindings(self, boolean_var, menu):
         menu.side_effect = lambda *args, **kwargs: Mock()
         root, main, display, reset, event = [Mock() for _ in range(5)]
         gui_menus.populate_and_bind(root, main, display, reset, event, 'v2.2.0')
@@ -14,7 +15,7 @@ class MenuTests(unittest.TestCase):
             bindings[key](None)
             getattr(display, method).assert_called_once_with()
         root.protocol.assert_called_once_with('WM_DELETE_WINDOW', display.quit)
-        self.assertEqual(len(main.add_cascade.call_args_list), 7)
+        self.assertEqual(len(main.add_cascade.call_args_list), 8)
         help_menu = main.add_cascade.call_args_list[-1].kwargs['menu']
         descriptions = [entry.kwargs for entry in help_menu.add_command.call_args_list]
         self.assertEqual(descriptions[:2], [
@@ -148,7 +149,8 @@ class MenuTests(unittest.TestCase):
         self.assertIsNone(display.sendTextJob)
 
     @patch('pictureframe.gui_menus.Menu')
-    def test_remaining_bindings(self, menu):
+    @patch("pictureframe.gui_menus.BooleanVar")
+    def test_remaining_bindings(self, boolean_var, menu):
         root, main, display, reset, event = [Mock() for _ in range(5)]
         display.menuJob = display.sendTextJob = None
         gui_menus.populate_and_bind(root, main, display, reset, event, 'v2.2.0')

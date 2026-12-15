@@ -1054,12 +1054,14 @@ def keep_text_photo(path, pict_id, *, sync_settings=None):
 
 
 def remove_missing_picture(path, picture_path):
-    """Remove missing legacy rows, retaining synchronized catalog identities."""
-    with _catalog_access(), _catalog_connection(path) as condb:
-        removed = condb.remove_picture_rows(picture_path)
-    if not removed and logger:
-        logger.debug("Retaining missing photograph metadata for synchronization")
-    return removed
+    """Compatibility entry point: local absence never authorizes deletion.
+
+    Reviewed cleanup is handled separately with fresh server evidence.
+    Do not open the catalog from this display-time path.
+    """
+    if logger:
+        logger.debug("Retaining missing photograph metadata: %s", picture_path)
+    return False
 
 
 def get_shown_index(path, row, unavailable=()):
@@ -1137,26 +1139,11 @@ def get_time_info(xmp, filename):
 
 
 def _resolve_legacy_scan_path(condb, path):
-    """Do not infer a rename of a synchronized identity from its pathname."""
-    old_path = re.sub(r"[0-9]{4}/[0-9]{4}-[0-9]{2}/", r"", path)
-    if old_path == path:
-        return path
-    rowid = condb.fetchone("select id from pictures where path = ?", (old_path,))
-    if rowid is None or condb.has_sync_history():
-        return path
-    if os.path.exists(old_path):
-        logger.info(f"Updating path from {old_path} to {path}")
-        try:
-            condb.execute(
-                "update pictures set path=? where path = ? AND " + condb._NO_SYNC_HISTORY,
-                (path, old_path),
-            )
-        except Exception as e:
-            log_exception(e, f"Unable to update path from {old_path} to {path}")
-            if not condb.has_sync_history():
-                return old_path
-    else:
-        condb.remove_picture_rows(old_path)
+    """Retain both identities until a relocation is proven by content evidence.
+
+    Keep this hook for existing recovery adapters. A year/month pathname
+    resemblance cannot authorize either a rename or deletion.
+    """
     return path
 
 
@@ -1192,8 +1179,7 @@ def _store_scanned_picture(condb, path, time_info, names, old_json, *, write_pau
     if conn.in_transaction:
         raise RuntimeError("Scanner requires an idle database connection")
     year, month, day, timestamp = time_info
-    # Legacy path resolution stays outside the new photo transaction and
-    # must not rename or remove an identity with synchronization history.
+    # Resolve only the actual scanned path; never guess a relocation.
     path = _resolve_legacy_scan_path(condb, path)
     names = tuple(dict.fromkeys(names))
     wanted = set(names)
@@ -1305,11 +1291,11 @@ def _finish_scan(local_dir, scan_connection):
             'person.name in ( "Alyssa", "David", "Diep", "Lucky" );'
         )
 
-        if not condb.remove_picture_rows(excluded_formats=True):
-            logger.info("Retaining excluded-format rows for synchronization history")
+        # Preserve excluded-format metadata as well. Availability filtering
+        # keeps these rows out of display selection without deleting them.
         paths = condb.fetchall("select distinct path from pictures;")
 
-    logger.info("Removing database entries that do not exist on the file system")
+    logger.info("Checking local photograph availability without removing catalog entries")
     with scan_connection() as condb:
         number_pictures = condb.fetchone("select count(*) from pictures;")[0]
         logger.info(f"Starting #{number_pictures} pictures")
@@ -1321,13 +1307,9 @@ def _finish_scan(local_dir, scan_connection):
         except FileNotFoundError as exc:
             if not os.path.isdir(local_dir):
                 raise OSError(f"Photo directory unavailable: {local_dir}") from exc
-            with scan_connection() as condb:
-                if condb.remove_picture_rows(p[0]):
-                    logger.debug("--- %s", p[0])
-                else:
-                    retained += 1
+            retained += 1
     if retained:
-        logger.info("Retained %s unavailable catalog rows for synchronization history", retained)
+        logger.info("Retained %s unavailable catalog rows for reviewed cleanup", retained)
 
     with scan_connection() as condb:
         number_pictures = condb.fetchone("select count(*) from pictures;")[0]
@@ -1478,10 +1460,10 @@ def _scanner_connections(frame_db):
 def _publish_scan_availability(local_dir, scan_connection):
     from pictureframe import local_availability
     with scan_connection() as condb:
-        if not condb.has_sync_history():
-            return
         if _is_rclone_transfer(condb.path):
-            raise ValueError("Availability requires a local catalog")
+            if condb.has_sync_history():
+                raise ValueError("Availability requires a local catalog")
+            return
         if condb.conn.in_transaction:
             raise RuntimeError("Availability observation requires an idle catalog")
         rows = condb.fetchall("SELECT path,width,height,dimensions_file_stamp FROM pictures")

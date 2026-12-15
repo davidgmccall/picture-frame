@@ -1,0 +1,9 @@
+# DETECT-6a.1 — Audit and reviewed cleanup coverage
+
+The 6a release qualification passed the application tests but failed the existing 100% statement and branch coverage gate. This test-only increment addresses three of the nine reported modules. It does not change application code, installed runtime copies, catalog state, scheduler, or version.
+
+Added 23 offline regression tests for directory and lock validation, integrity failures, empty catalogs during inventory, storage changes, exact approval validation, backup mismatch, changed file evidence, guard revalidation, unexpected row counts and report-write failure after commit. CLI tests execute the real entry points with a temporary home/catalog and mocked SSH transport. The parser-contract assertion is tested by injecting a violated internal contract. A post-commit result-write failure retains the verified pre-write backup and intent; it does not claim rollback of an already committed deletion.
+
+The installer verifies the exact previously installed source and baseline tests against SHA-256, copies them to an isolated verification workspace, and checks all four test modules (77 tests, no skips) with branch coverage. It requires no missing statements or branches in all three modules. Only the new test and this documentation are installed, without overwriting existing differing files. A repeat installation with identical content is allowed. The retained build fixture uses the exact prior increment source; production verification is separate.
+
+Remaining coverage targets: relocation receipt, relocation reconciliation, automatic relocation, automatic missing cleanup, backup retention, and the scanner. Full application coverage, CPython 3.13 CI lock qualification, delivery receipts, hosted CI and release remain separate gates. No coverage exclusions or threshold reductions are introduced.

@@ -89,22 +89,25 @@ class ScannerHistoryTests(unittest.TestCase):
         self.assertFalse(any(s.upper().startswith(('BEGIN','DELETE','UPDATE','INSERT')) for s in self.trace))
         self.assertEqual(self.snapshot(), before)
 
-    def test_legacy_gui_removal_removes_children_and_parent(self):
+    def test_legacy_gui_removal_retains_children_and_parent(self):
         self.add_photo()
         self.db.conn.execute('PRAGMA foreign_keys=ON')
-        self.assertTrue(self.ns['remove_missing_picture'](self.path,'photo.jpg'))
+        self.trace.clear()
+        self.assertFalse(self.ns['remove_missing_picture'](self.path,'photo.jpg'))
+        self.assertFalse(any(s.upper().startswith(('BEGIN','DELETE','UPDATE','INSERT')) for s in self.trace))
         for table in ('pictures','people'):
-            self.assertEqual(self.db.fetchone('SELECT count(*) FROM '+table)[0],0)
+            self.assertEqual(self.db.fetchone('SELECT count(*) FROM '+table)[0],1)
         self.assertEqual(self.db.fetchall('PRAGMA foreign_key_check'), [])
 
-    def test_legacy_cleanup_removes_missing_and_excluded_rows(self):
+    def test_legacy_cleanup_retains_missing_and_excluded_rows(self):
         for name in ('missing.jpg','present.jpg','animated.gif','trace.log.jpg'):
             self.add_photo(name)
         (self.photo_root / 'present.jpg').touch()
         self.db.conn.execute('PRAGMA foreign_keys=ON')
         self.finish()
-        self.assertEqual([r[0] for r in self.db.fetchall('SELECT path FROM pictures')], ['present.jpg'])
-        self.assertEqual(self.db.fetchone('SELECT count(*) FROM people')[0],1)
+        self.assertEqual({r[0] for r in self.db.fetchall('SELECT path FROM pictures')},
+                         {'present.jpg','missing.jpg','animated.gif','trace.log.jpg'})
+        self.assertEqual(self.db.fetchone('SELECT count(*) FROM people')[0],4)
         self.assertEqual(self.db.fetchall('PRAGMA foreign_key_check'), [])
 
     def test_excluded_formats_preserve_sync_and_unversioned_rows(self):
@@ -141,18 +144,21 @@ class ScannerHistoryTests(unittest.TestCase):
                          [('2026/2026-12/photo.jpg',0,1),('photo.jpg',180,0)])
         self.assertEqual(self.db.fetchone('SELECT count(*) FROM sync_field_versions WHERE path=?',('photo.jpg',))[0],2)
 
-    def test_legacy_rename_still_preserves_old_behavior(self):
+    def test_legacy_rename_does_not_guess_identity(self):
         self.add_photo()
         with patch.object(self.ns['os'].path,'exists',return_value=True):
             self.store(self.db,'2026/2026-12/photo.jpg',self.stamp,['Alice'],self.old)
-        self.assertEqual(tuple(self.db.fetchone('SELECT path,rotation,show FROM pictures')),('2026/2026-12/photo.jpg',90,0))
+        self.assertEqual([tuple(r) for r in self.db.fetchall('SELECT path,rotation,show FROM pictures ORDER BY path')],
+                         [('2026/2026-12/photo.jpg',0,1),('photo.jpg',90,0)])
 
-    def test_legacy_stale_path_removes_people(self):
+    def test_legacy_stale_path_retains_people(self):
         self.add_photo()
         self.db.conn.execute('PRAGMA foreign_keys=ON')
         with patch.object(self.ns['os'].path,'exists',return_value=False):
             self.store(self.db,'2026/2026-12/photo.jpg',self.stamp,['Bob'],self.old)
-        self.assertEqual([r[0] for r in self.db.fetchall('SELECT path FROM pictures')],['2026/2026-12/photo.jpg'])
+        self.assertEqual({r[0] for r in self.db.fetchall('SELECT path FROM pictures')},
+                         {'2026/2026-12/photo.jpg','photo.jpg'})
+        self.assertEqual(self.db.fetchone('SELECT count(*) FROM people')[0],2)
         self.assertEqual(self.db.fetchall('PRAGMA foreign_key_check'),[])
 
     def test_guard_rechecks_after_concurrent_activation(self):
@@ -170,20 +176,12 @@ class ScannerHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.fetchone('SELECT count(*) FROM pictures')[0],1)
         self.assertEqual(self.db.fetchone('SELECT count(*) FROM people')[0],1)
 
-    def test_rename_guard_rechecks_after_concurrent_activation(self):
-        self.add_photo()
-        original=self.db.has_sync_history
-        def activated():
-            present=original()
-            if not present:
-                with closing(sqlite3.connect(self.path)) as other:
-                    other.execute('CREATE TABLE sync_field_versions(path TEXT)')
-                    other.commit()
-            return present
-        with patch.object(self.db,'has_sync_history',side_effect=activated), patch.object(self.ns['os'].path,'exists',return_value=True):
-            self.store(self.db,'2026/2026-12/photo.jpg',self.stamp,['Alice'],self.old)
-        self.assertEqual(self.db.fetchone('SELECT count(*) FROM pictures')[0],2)
-        self.assertEqual(self.db.fetchone('SELECT rotation FROM pictures WHERE path=?',('photo.jpg',))[0],90)
+    def test_path_resolution_does_not_read_or_write_catalog(self):
+        from unittest.mock import Mock
+        con = Mock()
+        path = '2026/2026-12/photo.jpg'
+        self.assertEqual(self.ns['_resolve_legacy_scan_path'](con, path), path)
+        self.assertEqual(con.mock_calls, [])
 
     def test_missing_photo_root_does_not_delete(self):
         self.add_photo()
@@ -201,29 +199,31 @@ class ScannerHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.fetchone('SELECT count(*) FROM people')[0],1)
         self.assertFalse(self.db.conn.in_transaction)
 
-    def test_failed_rename_rechecks_new_synchronization_history(self):
+    def test_missing_legacy_photo_preserves_metadata_and_return(self):
         self.add_photo()
-        original = self.db.execute
-        error = sqlite3.OperationalError('rename blocked')
-        def fail(*args):
-            original('CREATE TABLE sync_field_versions(path TEXT)')
-            raise error
-        path = '2026/2026-12/photo.jpg'
-        with patch.object(self.db, 'execute', side_effect=fail), \
-                patch.object(self.ns['os'].path, 'exists', return_value=True):
-            self.assertEqual(self.ns['_resolve_legacy_scan_path'](self.db, path), path)
-        self.assertEqual(self.db.fetchone('SELECT path FROM pictures')[0], 'photo.jpg')
-        self.assertTrue(self.db.has_sync_history())
+        self.db.execute("UPDATE pictures SET lastShownTS='2026-12-01 00:00:00',width=10,height=20,"
+                        "dimensions_file_stamp='old',text_only=0,text_scan_stamp='old',"
+                        "face_scan_key='old',face_bounds='[]' WHERE path='photo.jpg'")
+        self.db.execute('INSERT INTO text_keeps VALUES (?)', ('photo.jpg',))
+        tables = ('pictures','people','person','text_keeps')
+        def saved():
+            return {t: [tuple(r) for r in self.db.fetchall('SELECT * FROM '+t+' ORDER BY rowid')]
+                    for t in tables}
+        before = saved()
+        self.finish()
+        self.assertEqual(saved(), before)
+        (self.photo_root / 'photo.jpg').touch()
+        self.store(self.db, 'photo.jpg', self.stamp, ['Alice'], self.old)
+        self.assertEqual(saved(), before)
 
-    def test_failed_legacy_rename_retains_original_path(self):
-        self.add_photo()
-        error = sqlite3.OperationalError('rename blocked')
-        with patch.object(self.db, 'execute', side_effect=error), \
-                patch.object(self.ns['os'].path, 'exists', return_value=True):
-            self.assertEqual(self.ns['_resolve_legacy_scan_path'](
-                self.db, '2026/2026-12/photo.jpg'), 'photo.jpg')
-        self.assertFalse(self.db.has_sync_history())
-        self.assertEqual(self.db.fetchone('SELECT path FROM pictures')[0], 'photo.jpg')
+    def test_camera_upload_relocation_keeps_original_identity(self):
+        self.add_photo('CameraUploads/photo.jpg')
+        before = tuple(self.db.fetchone("SELECT * FROM pictures WHERE path='CameraUploads/photo.jpg'"))
+        self.store(self.db, 'CameraUploads/2026/2026-12/photo.jpg', self.stamp, ['Bob'], self.old)
+        self.finish()
+        self.assertEqual(tuple(self.db.fetchone("SELECT * FROM pictures WHERE path='CameraUploads/photo.jpg'")), before)
+        self.assertEqual(self.db.fetchone('SELECT count(*) FROM pictures')[0], 2)
+        self.assertEqual(self.db.fetchone('SELECT count(*) FROM people')[0], 2)
 
 
 if __name__=='__main__':

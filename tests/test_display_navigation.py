@@ -355,7 +355,7 @@ class DisplayNavigationTests(unittest.TestCase):
             m.LOCAL_DIR = directory
             d.currentImageData['path'] = 'missing.png'
             self.assertFalse(d.openImage())
-            m.picturesDB5.remove_missing_picture.assert_called_once_with(m.FRAME_DB, 'missing.png')
+            m.picturesDB5.remove_missing_picture.assert_not_called()
             m.picturesDB5.remove_missing_picture.reset_mock()
             d.currentImageData['path'] = 'unmounted/missing.png'
             self.assertFalse(d.openImage())

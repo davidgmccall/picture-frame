@@ -167,10 +167,11 @@ class DisplayHookTests(unittest.TestCase):
         self.av.record_failure.assert_called_once_with(self.ns['FRAME_DB'],self.ns['LOCAL_DIR'],'photo.jpg',None,'missing')
         self.log.info.assert_called_with('Retained missing image metadata: %s',self.path)
 
-    def test_missing_legacy_log_reflects_removal(self):
+    def test_missing_legacy_never_calls_removal(self):
         self.cache.signature.side_effect=FileNotFoundError();self.db.remove_missing_picture.return_value=True
         self.frame._availableImageSignature(self.path,'photo.jpg')
-        self.log.info.assert_called_with('Removed missing image from database: %s',self.path)
+        self.log.info.assert_called_with('Retained missing image metadata: %s',self.path)
+        self.db.remove_missing_picture.assert_not_called()
 
     def test_decode_failure_persists_exact_signature(self):
         signature=(1,2,3,4)

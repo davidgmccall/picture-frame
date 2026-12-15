@@ -58,7 +58,7 @@ class DatabaseBranchTests(unittest.TestCase):
         self.assertEqual(self.scan(metadata(['Alice','Carol'])), 0)
         with db.Connection(self.config['FRAME_DB'], copy=False, import_db=False) as conn:
             rows = {r['path']:r['rotation'] for r in conn.fetchall('select * from pictures')}
-            self.assertEqual(rows, {'2024/2024-02/keep.jpg':90, '2024/2024-02/gone.jpg':0, '2024/2024-02/new.jpg':0})
+            self.assertEqual(rows, {'keep.jpg':90, 'gone.jpg':90, '2024/2024-02/keep.jpg':0, '2024/2024-02/gone.jpg':0, '2024/2024-02/new.jpg':0})
             self.assertEqual([r[0] for r in conn.fetchall('select distinct name from people join person on person.id=people.person_id order by name')], ['Alice','Carol'])
 
     def test_unavailable_photo_root_preserves_records(self):
@@ -110,14 +110,13 @@ class DatabaseBranchTests(unittest.TestCase):
         with self.db.Connection(self.config['FRAME_DB']) as conn:
             self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 1)
 
-    def test_missing_picture_deletion_rolls_back_people(self):
+    def test_missing_picture_does_not_attempt_deletion(self):
         (self.photos / 'a.jpg').touch()
         self.assertEqual(self.scan(lambda _: {'http://purl.org/dc/elements/1.1/': [('dc:subject[1]', 'Alice')]}), 0)
         (self.photos / 'a.jpg').unlink()
         with self.db.Connection(self.config['FRAME_DB']) as conn:
             conn.execute("create trigger reject_delete before delete on pictures begin select raise(abort, 'blocked'); end")
-        with self.assertRaises(self.db.sqlite3.IntegrityError):
-            self.scan(lambda _: {})
+        self.assertEqual(self.scan(lambda _: {}), 0)
         with self.db.Connection(self.config['FRAME_DB']) as conn:
             self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 1)
             self.assertEqual(conn.fetchone('select count(*) from people')[0], 1)
@@ -134,7 +133,7 @@ class DatabaseBranchTests(unittest.TestCase):
             self.assertEqual(self.scan(lambda _: {}), 0)
             self.assertEqual(connect.call_count, 1)
         with db.Connection(self.config['FRAME_DB']) as conn:
-            self.assertEqual([r[0] for r in conn.fetchall('select path from pictures order by path')], ['a.jpg', 'c.jpg'])
+            self.assertEqual([r[0] for r in conn.fetchall('select path from pictures order by path')], ['a.jpg', 'b.jpg', 'c.jpg'])
 
     def test_scan_checks_external_imports_on_each_connection(self):
         db = self.db
@@ -239,7 +238,7 @@ class DatabaseBranchTests(unittest.TestCase):
             self.assertEqual(self.scan(lambda _: {}), 0)
         with db.Connection(self.config['FRAME_DB'], copy=False, import_db=False) as conn:
             self.assertEqual(conn.fetchone('select count(*) from pictures')[0], 2)
-        self.assertTrue(any('Unable to update path' in str(call) for call in db.log_exception.call_args_list))
+        self.assertFalse(any('Unable to update path' in str(call) for call in db.log_exception.call_args_list))
 
     def test_interrupt_and_signal(self):
         db = self.db

@@ -7,17 +7,19 @@
 [![JavaScript coverage gate](https://img.shields.io/badge/JavaScript%20coverage%20gate-100%25-blue)](https://gitlab.com/davidgmccall-group/picture-frame/-/pipelines)
 
 <!-- phase-15b.2-verification:start -->
-![Recorded Python tests](https://img.shields.io/badge/recorded%20Python%20tests-552%20passing-brightgreen)
+![Recorded Python tests](https://img.shields.io/badge/recorded%20Python%20tests-1647%20passing-brightgreen)
 ![Recorded Python coverage](https://img.shields.io/badge/recorded%20Python%20coverage-100%25-brightgreen)
 ![Recorded JavaScript tests](https://img.shields.io/badge/recorded%20JavaScript%20tests-27%20passing-brightgreen)
 ![Recorded JavaScript coverage](https://img.shields.io/badge/recorded%20JavaScript%20coverage-100%25-brightgreen)
 
-Recorded Phase 8c CI verification for `1fa4313` (2026-12-06, Python 3.13): **552 Python application tests passed with no skips**, with all 4,062 statements and 1,110 branches covered. All 30 CI tooling tests and 20 deployment tests passed with 100% statement and branch coverage. All 27 JavaScript tests passed with 100% line, branch and function coverage.
+Recorded local DETECT-6 qualification (2026-12-15; Python 3.13.18): **1,647 Python application tests passed with no skips**, with all 11,006 statements and 3,536 branches covered. All 30 CI tooling tests and 20 deployment tests passed with 100% statement and branch coverage. All 27 JavaScript tests passed with 100% line, branch and function coverage. Hosted CI for the final candidate remains pending.
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
 **Latest release:** `v2.9.0`. See the [changelog](CHANGELOG.md#290---2026-12-07) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
 <!-- phase-15b.3-release:end -->
+
+**Release candidate:** `v2.11.0` (not yet published). See [release preparation](documentation/DETECT-6b.md).
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
 
@@ -136,7 +138,7 @@ python picturesDB5.py
 ./start-picture-frame.bash --nopushover
 ```
 
-Run the scanner only against an available photo library: it removes catalog entries for missing files. Back up an existing database before scanning or importing. The portable `start-picture-frame.bash` launcher runs in the foreground, works from any working directory, and forwards application arguments unchanged. It uses `python3` from PATH by default; override it with `PYTHON=/absolute/path/to/python ./start-picture-frame.bash --nopushover`. Activate your virtual environment first if applicable. Local deployment wrappers such as `picture-frame.bash` are not distributed.
+Run the scanner only against an available photo library. Routine scans retain missing catalog identities; explicit cleanup requires separate review. Back up an existing database before scanning or importing. The portable `start-picture-frame.bash` launcher runs in the foreground, works from any working directory, and forwards application arguments unchanged. It uses `python3` from PATH by default; override it with `PYTHON=/absolute/path/to/python ./start-picture-frame.bash --nopushover`. Activate your virtual environment first if applicable. Local deployment wrappers such as `picture-frame.bash` are not distributed.
 
 ## Review text-only photos
 
@@ -307,3 +309,14 @@ If a configured log's parent directory is missing, the frame and database use
 `$XDG_STATE_HOME/picture-frame/` (default `~/.local/state/picture-frame/`).
 The directory is private to the running user. Existing configured log paths
 remain unchanged; old temporary logs are not automatically migrated.
+
+<!-- DETECT-6:start -->
+## Photo detection and recovery
+
+Optional text-only filtering, face-centered zoom and bounded local detection scans
+are configured in the example INIs. See [detection operations](documentation/DETECTION-OPERATIONS.md)
+for settings, portable cache validation, recovery and deployment prerequisites.
+The separately provisioned fleet runtime and private recovery state are not installed
+by a repository checkout. See [detection release preparation](documentation/DETECT-6.md)
+for earlier preparation evidence and [the candidate verification](documentation/DETECT-6b.md).
+<!-- DETECT-6:end -->

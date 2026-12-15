@@ -258,3 +258,6 @@ webserver/cur.eps
 # Versioned project documentation (override local/global directory exclusions).
 !/documentation/
 !/documentation/**/*.md
+
+# Private configuration backup; never distribute.
+/picture-frame.ini.chatgpt

@@ -255,7 +255,7 @@ class DatabaseRemainingTests(unittest.TestCase):
         self.assertEqual(rows['missing_tag.jpg'], datetime.datetime(2023,1,2,3,4,5))
         self.assertIn('invalid.jpg',rows)
         self.assertNotIn('broken.jpg',rows)
-        self.assertNotIn('missing.jpg',rows)
+        self.assertIn('missing.jpg',rows)
 
     def test_configuration_failure(self):
         with patch.object(self.db,'load_config',side_effect=self.db.ConfigurationError('invalid config')):

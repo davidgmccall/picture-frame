@@ -4,6 +4,29 @@ Notable changes to Picture Frame are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+<!-- DETECT-6:start -->
+## [2.11.0] - Release candidate
+
+### Added
+
+- Orientation-sensitive local detection caches and portable, content- and recipe-bound detection results.
+- Bounded bulk detection, resumable checkpoints and safer catalog availability handling.
+- Conservative missing-file audit, verified relocation receipts and backup retention helpers.
+- Document optional OCR, face detection and separately provisioned fleet recovery.
+
+### Changed
+
+- Preserve missing catalog identities during routine scans; review explicit cleanup and relocation independently.
+- Keep DELETE as the default database creation mode, with host-specific WAL opt-in for new local catalogs.
+- Preserve manual visibility, orientation and synchronization history when refreshing derived detection caches.
+
+### Verification and upgrade notes
+
+- Local qualification: 1,647 application tests, 30 tooling tests, 20 deployment tests and 27 JavaScript tests passed; 100% coverage in their respective measured scopes.
+- Existing private INIs, catalogs and scheduled fleet deployments are not replaced by this release candidate. See [detection operations](documentation/DETECTION-OPERATIONS.md) and [release preparation](documentation/DETECT-6b.md).
+- Final staged review, hosted CI and publication remain pending.
+<!-- DETECT-6:end -->
+
 ## [2.9.0] - 2026-12-07
 
 ### Added

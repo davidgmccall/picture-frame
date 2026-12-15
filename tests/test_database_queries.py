@@ -25,10 +25,10 @@ class DatabaseQueryTests(unittest.TestCase):
         return [row['id'] for row in rows]
 
     def test_remove_missing_picture(self):
-        self.db.remove_missing_picture(self.path, '2')
-        self.assertIsNone(self.db.get_by_id(self.path, 2))
+        self.assertFalse(self.db.remove_missing_picture(self.path, '2'))
+        self.assertIsNotNone(self.db.get_by_id(self.path, 2))
         self.assertIsNotNone(self.db.get_by_id(self.path, 1))
-        self.assertEqual(self.db.fetchall(self.path, 'select * from people where picture_id=2'), [])
+        self.assertEqual(len(self.db.fetchall(self.path, 'select * from people where picture_id=2')), 1)
         self.db.remove_missing_picture(self.path, '2')
 
     def test_selection_and_people(self):
