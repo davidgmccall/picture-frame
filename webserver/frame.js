@@ -67,7 +67,7 @@
     text('.bottom-right', state.imageFileSize);
     if (state.imageHash !== imageHash) {
       imageHash = state.imageHash;
-      const match = /^\([^,]+, [^,]+, [^,]+, [^,]+, ([^,]+), '([\s\S]*)'\)$/.exec(imageHash);
+      const match = /^\([^,]+, [^,]+, [^,]+, [^,]+, ([^,]+), '([\s\S]*)'\)(?:;manual=[01])?$/.exec(imageHash);
       text('.top-right', match ? match[2] : '');
       text('.top-left', match ? `${match[1]}°` : '');
       imageLoading = true;

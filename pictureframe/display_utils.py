@@ -9,7 +9,13 @@ def sizeof_fmt(num, suffix='B'):
 
 def imageHash(row):
     if row:
-        return f"({row['year']}, {row['month']}, {row['day']}, {row['id']}, {row['rotation']}, '{row['path']}')"
+        identity = f"({row['year']}, {row['month']}, {row['day']}, {row['id']}, {row['rotation']}, '{row['path']}')"
+        # NULL means EXIF orientation; explicit 0 means a manual unmirrored
+        # override. A rotation can change this state without changing its angle.
+        mirror = row['rotation_mirror'] if 'rotation_mirror' in row.keys() else None
+        if mirror is not None:
+            return f"{identity};manual={int(bool(mirror))}"
+        return identity
     return "(0, 0, 0, 0, 0, '')"
 
 def toAmPm(val):

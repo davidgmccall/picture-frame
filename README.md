@@ -15,8 +15,10 @@
 Recorded local DETECT-6 qualification (2026-12-15; Python 3.13.18): **1,647 Python application tests passed with no skips**, with all 11,006 statements and 3,536 branches covered. All 30 CI tooling tests and 20 deployment tests passed with 100% statement and branch coverage. All 27 JavaScript tests passed with 100% line, branch and function coverage. Hosted CI is checked against the exact release commit on both repository hosts.
 <!-- phase-15b.2-verification:end -->
 
+The v2.11.1 maintenance release fixes browser preview refresh after manual orientation changes. See [WEB-ROTATION-1](documentation/WEB-ROTATION-1.md). The recorded DETECT-6 counts above are historical; the maintenance release must pass the same full coverage and hosted CI gates.
+
 <!-- phase-15b.3-release:start -->
-**Release version:** `v2.11.0`. See the [changelog](CHANGELOG.md#2110---2026-12-15) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x). Published releases: [GitHub](https://github.com/davidgmccall/picture-frame/releases) and [GitLab](https://gitlab.com/davidgmccall-group/picture-frame/-/releases).
+**Release version:** `v2.11.1`. See the [changelog](CHANGELOG.md#2111---2026-12-15) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x). Published releases: [GitHub](https://github.com/davidgmccall/picture-frame/releases) and [GitLab](https://gitlab.com/davidgmccall-group/picture-frame/-/releases).
 <!-- phase-15b.3-release:end -->
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.

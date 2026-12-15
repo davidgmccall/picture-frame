@@ -4,6 +4,17 @@ Notable changes to Picture Frame are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.11.1] - 2026-12-15
+
+### Fixed
+
+- Reload the web preview when automatic EXIF orientation changes to explicit manual orientation, even if the catalog rotation angle is unchanged. Preserve the displayed angle and filename labels.
+- Add Python and browser regression tests for mirrored and unmirrored orientation, preview pixels and delayed command responses.
+
+### Upgrade notes
+
+- Restart the frame normally to deploy the updated web files, then reload the browser. No catalog migration or private configuration changes are needed. See [WEB-ROTATION-1](documentation/WEB-ROTATION-1.md).
+
 <!-- DETECT-6:start -->
 ## [2.11.0] - 2026-12-15
 
