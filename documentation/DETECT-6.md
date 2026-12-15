@@ -1,6 +1,6 @@
 # DETECT-6 — Detection release preparation
 
-Release candidate: **2.11.0** (minor feature release; existing v2.10.0 tag preserved). Not yet tagged or published. See [DETECT-6b](DETECT-6b.md) for the completed local qualification and remaining publication gates. The observations below are historical preparation evidence.
+Release version: **2.11.0** (minor feature release; existing v2.10.0 tag preserved). See [DETECT-6b](DETECT-6b.md) for local qualification and publication requirements. The observations below are historical preparation evidence.
 
 ## Changes and scope
 

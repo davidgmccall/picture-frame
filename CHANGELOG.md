@@ -5,7 +5,7 @@ Notable changes to Picture Frame are documented here. The format follows
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 <!-- DETECT-6:start -->
-## [2.11.0] - Release candidate
+## [2.11.0] - 2026-12-15
 
 ### Added
 
@@ -23,8 +23,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Verification and upgrade notes
 
 - Local qualification: 1,647 application tests, 30 tooling tests, 20 deployment tests and 27 JavaScript tests passed; 100% coverage in their respective measured scopes.
-- Existing private INIs, catalogs and scheduled fleet deployments are not replaced by this release candidate. See [detection operations](documentation/DETECTION-OPERATIONS.md) and [release preparation](documentation/DETECT-6b.md).
-- Final staged review, hosted CI and publication remain pending.
+- Existing private INIs, catalogs and scheduled fleet deployments are not replaced by this release. See [detection operations](documentation/DETECTION-OPERATIONS.md) and [release preparation](documentation/DETECT-6b.md).
+- Publication requires successful hosted CI for the final release commit and matching annotated tags on both hosts.
 <!-- DETECT-6:end -->
 
 ## [2.9.0] - 2026-12-07

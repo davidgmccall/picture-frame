@@ -1,4 +1,4 @@
-# DETECT-6b — Release candidate 2.11.0
+# DETECT-6b — Release qualification 2.11.0
 
 ## Qualified baseline (2026-12-15)
 
@@ -37,11 +37,9 @@ no production code or test changes are needed for the renumbering.
 
 ## Publication checklist
 
-The version and documentation are prepared locally. A private configuration backup
-is excluded from the candidate and a relocation test uses a fictional timestamp.
-Existing fleet-specific migration conventions require human review before staging. The candidate is not a
-published release. Verify the exact candidate, inspect all tracked and untracked
-changes and review privacy/security findings before staging. Commit only the
-reviewed tree; verify GitHub and GitLab CI for that exact commit before tagging.
-The README latest-release label and changelog publication status must reflect
-actual publication. No force-push or rewrite of existing tags is required.
+The reviewed candidate was committed to both hosts. A private configuration backup
+was excluded and the relocation test uses a fictional timestamp. The three
+existing fleet-specific SSH references were retained for compatibility. Final
+release metadata does not change runtime code or tests. Verify GitHub and GitLab
+CI for the exact final commit before tagging, then verify both release objects.
+The historical v2.10.0 tag remains unchanged. No force-push or tag rewrite is required.

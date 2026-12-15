@@ -12,14 +12,12 @@
 ![Recorded JavaScript tests](https://img.shields.io/badge/recorded%20JavaScript%20tests-27%20passing-brightgreen)
 ![Recorded JavaScript coverage](https://img.shields.io/badge/recorded%20JavaScript%20coverage-100%25-brightgreen)
 
-Recorded local DETECT-6 qualification (2026-12-15; Python 3.13.18): **1,647 Python application tests passed with no skips**, with all 11,006 statements and 3,536 branches covered. All 30 CI tooling tests and 20 deployment tests passed with 100% statement and branch coverage. All 27 JavaScript tests passed with 100% line, branch and function coverage. Hosted CI for the final candidate remains pending.
+Recorded local DETECT-6 qualification (2026-12-15; Python 3.13.18): **1,647 Python application tests passed with no skips**, with all 11,006 statements and 3,536 branches covered. All 30 CI tooling tests and 20 deployment tests passed with 100% statement and branch coverage. All 27 JavaScript tests passed with 100% line, branch and function coverage. Hosted CI is checked against the exact release commit on both repository hosts.
 <!-- phase-15b.2-verification:end -->
 
 <!-- phase-15b.3-release:start -->
-**Latest release:** `v2.9.0`. See the [changelog](CHANGELOG.md#290---2026-12-07) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x).
+**Release version:** `v2.11.0`. See the [changelog](CHANGELOG.md#2110---2026-12-15) and [v1.x upgrade guide](documentation/WEB-COMMAND-SECURITY.md#upgrading-from-v1x). Published releases: [GitHub](https://github.com/davidgmccall/picture-frame/releases) and [GitLab](https://gitlab.com/davidgmccall-group/picture-frame/-/releases).
 <!-- phase-15b.3-release:end -->
-
-**Release candidate:** `v2.11.0` (not yet published). See [release preparation](documentation/DETECT-6b.md).
 
 A Python/Tkinter digital picture frame for Linux desktops and Raspberry Pi systems, with a SQLite photo catalog and an optional Node.js browser interface.
 
