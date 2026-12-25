@@ -625,7 +625,8 @@ def _merge_camera_fenced_once(conn_db, rows, keeps):
 def _merge_camera_fenced(conn_db, rows, keeps):
     """Retain the legacy bounded lock-retry behavior for an atomic import."""
     attempts = 1 if _gui_catalog_context() else 60
-    for attempt in range(attempts):
+    attempt = 0
+    while True:
         try:
             return _merge_camera_fenced_once(conn_db, rows, keeps)
         except Exception as error:
@@ -634,6 +635,7 @@ def _merge_camera_fenced(conn_db, rows, keeps):
                 log_exception(error)
                 raise
             time.sleep(0.1)
+            attempt += 1
 
 
 def merge_db(conn_db, import_db_filename, remove=True):
