@@ -9,6 +9,10 @@
     # The organizer owns the native Dropbox tree on clevo. Do not create
     # host-local evidence against another host's database or mapping.
     [[ $(hostname -s) == clevo ]] || { echo 'Organizer receipts require clevo' >&2; exit 1; }
+    if [[ -e "$HOME/.local/libexec/picture-frame-camera/organize.bash" || -L "$HOME/.local/libexec/picture-frame-camera/organize.bash" || -e "$HOME/.local/libexec/picture-frame-camera-cu5e/organize.bash" || -L "$HOME/.local/libexec/picture-frame-camera-cu5e/organize.bash" ]]; then
+        echo 'DEFER: legacy mover disabled; use the CameraUploads organizer launcher' >&2
+        exit 1
+    fi
     [[ -x $python && -f $repo/pictureframe/relocation_receipt.py ]] || exit 1
     cd "$dir" || exit 1
     (umask 077; mkdir -p -- "$state") || exit 1

@@ -568,6 +568,74 @@ def _local_import_path(conn_db, path):
     return path if match is None else match["path"]
 
 
+_IMPORT_PICTURES_SQL = """insert into pictures (path, timestamp, year, month, day, rotation, show, rotation_mirror)
+                    values (?,?,?,?,?,?,?,?) on conflict (path)
+                    do update set rotation=excluded.rotation, show=excluded.show,
+                        rotation_mirror=CASE
+                            WHEN excluded.rotation_mirror IS NULL AND excluded.rotation = pictures.rotation
+                            THEN pictures.rotation_mirror ELSE excluded.rotation_mirror END"""
+_IMPORT_KEEPS_SQL = "INSERT OR IGNORE INTO text_keeps(path) VALUES (?)"
+
+
+class _CameraImportDeferred(Exception):
+    """Retain the complete incoming transfer; do not discard blocked edits."""
+
+
+def _merge_camera_fenced_once(conn_db, rows, keeps):
+    """Apply the scanner admission rule to legacy imports, atomically.
+
+    Existing exact paths and established aliases retain their usual import
+    behavior. Never infer an identity from a matching basename. If any new
+    camera identity is blocked, roll back the entire transfer and retain it.
+    """
+    conn = conn_db.conn
+    if conn.in_transaction:
+        raise RuntimeError("Legacy import requires an idle database connection")
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE").close()
+            for path, *fields in rows:
+                path = _local_import_path(conn_db, path)
+                if photo_scanner.camera_parts(path) is not None:
+                    with closing(conn.execute("SELECT 1 FROM pictures WHERE path=?", (path,))) as cur:
+                        existing = cur.fetchone() is not None
+                    if not existing and not photo_scanner.camera_insert_allowed(conn, path):
+                        raise _CameraImportDeferred()
+                conn.execute(_IMPORT_PICTURES_SQL, (path, *fields)).close()
+            for path in keeps:
+                path = _local_import_path(conn_db, path)
+                if photo_scanner.camera_parts(path) is not None:
+                    with closing(conn.execute("SELECT 1 FROM pictures WHERE path=?", (path,))) as cur:
+                        existing = cur.fetchone() is not None
+                    # A camera override must refer to an established identity.
+                    # Do not create a new path-only root or ambiguous override.
+                    if not existing:
+                        raise _CameraImportDeferred()
+                conn.execute(_IMPORT_KEEPS_SQL, (path,)).close()
+    except _CameraImportDeferred:
+        if conn.in_transaction:
+            raise RuntimeError("Deferred import failed to roll back")
+        if logger:
+            logger.warning("Deferred legacy Camera Uploads import; complete transfer retained")
+        return False
+    return True
+
+
+
+def _merge_camera_fenced(conn_db, rows, keeps):
+    """Retain the legacy bounded lock-retry behavior for an atomic import."""
+    attempts = 1 if _gui_catalog_context() else 60
+    for attempt in range(attempts):
+        try:
+            return _merge_camera_fenced_once(conn_db, rows, keeps)
+        except Exception as error:
+            if (conn_db.conn.in_transaction or not _is_retryable_lock_error(error)
+                    or attempt + 1 == attempts):
+                log_exception(error)
+                raise
+            time.sleep(0.1)
+
+
 def merge_db(conn_db, import_db_filename, remove=True):
     """Merge import database"""
     from pictureframe.sync_interlock import legacy_access
@@ -583,19 +651,16 @@ def merge_db(conn_db, import_db_filename, remove=True):
                     rows = [tuple(row[key] for key in (
                         "path", "timestamp", "year", "month", "day", "rotation", "show",
                         "rotation_mirror")) for row in imcon.fetchall("select * from pictures")]
-                    rows = [(_local_import_path(conn_db, path), *fields) for path, *fields in rows]
-                    conn_db.commit(
-                        """insert into pictures (path, timestamp, year, month, day, rotation, show, rotation_mirror)
-                    values (?,?,?,?,?,?,?,?) on conflict (path)
-                    do update set rotation=excluded.rotation, show=excluded.show,
-                        rotation_mirror=CASE
-                            WHEN excluded.rotation_mirror IS NULL AND excluded.rotation = pictures.rotation
-                            THEN pictures.rotation_mirror ELSE excluded.rotation_mirror END""", rows, many=True)
-                    conn_db.commit(
-                        "INSERT OR IGNORE INTO text_keeps(path) VALUES (?)",
-                        [(_local_import_path(conn_db, row["path"]),) for row in imcon.fetchall("SELECT path FROM text_keeps")],
-                        many=True,
-                    )
+                    keeps = [row["path"] for row in imcon.fetchall("SELECT path FROM text_keeps")]
+                    if photo_scanner.camera_catalog(HOSTNAME, conn_db.path):
+                        if not _merge_camera_fenced(conn_db, rows, keeps):
+                            return
+                    else:
+                        rows = [(_local_import_path(conn_db, path), *fields) for path, *fields in rows]
+                        conn_db.commit(_IMPORT_PICTURES_SQL, rows, many=True)
+                        conn_db.commit(_IMPORT_KEEPS_SQL,
+                                       [(_local_import_path(conn_db, path),) for path in keeps],
+                                       many=True)
                 conn_db.backup()
                 if remove:
                     current = os.stat(import_db_filename)
@@ -1215,6 +1280,11 @@ def _store_scanned_picture(condb, path, time_info, names, old_json, *, write_pau
                     with closing(conn.execute("select id from pictures where path=?", (path,))) as cursor:
                         row = cursor.fetchone()
                     if row is None:
+                        if (HOSTNAME.split('.')[0] == 'clevo'
+                                and photo_scanner.camera_catalog(HOSTNAME, condb.path)
+                                and not photo_scanner.camera_insert_allowed(conn, path)):
+                            logger.debug("Deferred new Camera Uploads catalog identity: %s", path)
+                            return
                         with closing(conn.execute(
                             "insert or ignore into pictures "
                             "(path, timestamp, year, month, day, rotation, show) "
