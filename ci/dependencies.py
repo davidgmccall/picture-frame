@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate reviewed CI-only wheel locks, install them and audit exact versions."""
 import argparse
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import os
@@ -152,14 +153,36 @@ def install(python, lock, report):
     pip(python, 'check')
 
 
-def verify_audit(report, targets):
+# Temporary application-only exception; see documentation/DEPENDENCY-AUDIT-EXCEPTIONS.md.
+EXCEPTION_EXPIRES = date(2027, 1, 31)
+
+
+def accepted_vulnerability(item, vuln, audit):
+    return (not audit and item['name'].lower() == 'pillow' and item['version'] == '13.0.0'
+            and vuln['id'] == 'CVE-2026-137940' and vuln.get('fix_versions') == []
+            and datetime.now(timezone.utc).date() < EXCEPTION_EXPIRES)
+
+
+def verify_audit(report, targets, *, audit=True, returncode=0):
     data = json.loads(report.read_text())
     expected = {(PIN.fullmatch(line)[1], PIN.fullmatch(line)[2]) for line in targets.splitlines()}
     seen = set()
+    accepted = False
     for item in data['dependencies']:
-        require('skip_reason' not in item and not item['vulns'], 'Skipped or vulnerable audit dependency')
-        seen.add((re.sub(r'[-_.]+', '-', item['name']).lower(), item['version']))
+        require('skip_reason' not in item and isinstance(item['vulns'], list),
+                'Skipped or invalid audit dependency')
+        identity = (re.sub(r'[-_.]+', '-', item['name']).lower(), item['version'])
+        require(identity not in seen, 'Duplicate audit dependency')
+        seen.add(identity)
+        for vuln in item['vulns']:
+            require(not accepted and accepted_vulnerability(item, vuln, audit),
+                    'Unaccepted vulnerability: ' + item['name'] + ' ' + vuln['id'])
+            accepted = True
     require(seen == expected, 'Audit report did not cover the exact locked versions')
+    require(returncode == int(accepted), 'Audit exit status does not match validated findings')
+    if accepted:
+        print(f'WARNING: Accepted temporary application risk: Pillow 13.0.0 CVE-2026-137940; '
+              f'expires {EXCEPTION_EXPIRES} UTC; original report retained: {report}', flush=True)
 
 
 def audit_locks(locks, directory, output):
@@ -174,10 +197,16 @@ def audit_locks(locks, directory, output):
         target_file.write_text(targets)
         report = output / f'ci-{label}-audit.json'
         report.unlink(missing_ok=True)
-        run(python, '-m', 'pip_audit', '--strict', '--require-hashes', '--disable-pip',
-            '--vulnerability-service', 'pypi', '--index-url', 'https://pypi.org/simple',
-            '--cache-dir', directory / 'audit-cache', '--format', 'json', '--output', report, '-r', target_file)
-        verify_audit(report, targets)
+        returncode = 0
+        try:
+            run(python, '-m', 'pip_audit', '--strict', '--require-hashes', '--disable-pip',
+                '--vulnerability-service', 'pypi', '--index-url', 'https://pypi.org/simple',
+                '--cache-dir', directory / 'audit-cache', '--format', 'json', '--output', report, '-r', target_file)
+        except subprocess.CalledProcessError as exc:
+            if audit or exc.returncode != 1:
+                raise
+            returncode = exc.returncode
+        verify_audit(report, targets, audit=audit, returncode=returncode)
 
 
 def generate(directory, output):
